@@ -1,0 +1,53 @@
+#!/bin/sh
+# つなぎ窓の DEB パッケージを作る
+set -e
+cd "$(dirname "$0")"
+VER=$(python3 -c "import tsunagimado; print(tsunagimado.__version__)")
+B=build/tsunagimado_${VER}_all
+rm -rf "$B"
+mkdir -p "$B/DEBIAN" "$B/usr/lib/tsunagimado" "$B/usr/bin" \
+         "$B/usr/share/applications" "$B/usr/share/icons/hicolor/scalable/apps" \
+         "$B/usr/share/doc/tsunagimado"
+cp -r tsunagimado "$B/usr/lib/tsunagimado/"
+find "$B" -name __pycache__ -prune -exec rm -rf {} +
+cat > "$B/usr/bin/tsunagimado" <<'SH'
+#!/bin/sh
+export PYTHONPATH=/usr/lib/tsunagimado
+exec python3 -m tsunagimado "$@"
+SH
+chmod 755 "$B/usr/bin/tsunagimado"
+cp packaging/tsunagimado.desktop "$B/usr/share/applications/"
+cp tsunagimado/tsunagimado.svg "$B/usr/share/icons/hicolor/scalable/apps/"
+cp LICENSE "$B/usr/share/doc/tsunagimado/copyright"
+cat > "$B/DEBIAN/control" <<CTRL
+Package: tsunagimado
+Version: ${VER}
+Section: admin
+Priority: optional
+Architecture: all
+Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, pciutils, pkexec | policykit-1
+Recommends: ubuntu-drivers-common, mokutil, rfkill
+Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
+Homepage: https://github.com/kenjiiida-commits/TsunagiMado
+Description: Find and install Wi-Fi drivers on Ubuntu
+ TsunagiMado (Tsunagi-mado) checks the Wi-Fi chips in your PC and USB
+ Wi-Fi adapters, explains why Wi-Fi is not working (missing driver,
+ missing firmware, radio turned off), and installs the right driver
+ package with one click. Made for people coming from Windows.
+ .
+ No internet? It guides you through USB tethering and wired LAN, or
+ writes a download list to a USB stick so you can fetch the driver
+ files on another computer and install them offline.
+ .
+ Includes a demo mode that replays the whole flow without changing
+ anything on your PC.
+CTRL
+cat > "$B/DEBIAN/postinst" <<'PI'
+#!/bin/sh
+set -e
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q /usr/share/icons/hicolor || true
+command -v update-desktop-database >/dev/null && update-desktop-database -q || true
+PI
+chmod 755 "$B/DEBIAN/postinst"
+dpkg-deb --root-owner-group --build "$B" "build/tsunagimado_${VER}_all.deb"
+echo "できあがり: build/tsunagimado_${VER}_all.deb"
