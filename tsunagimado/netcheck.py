@@ -304,8 +304,17 @@ def check(dev, states=None, log=None, default_dev=None, wired=False):
     if not st:
         add(INFO, "NetworkManager の情報が読めなかったので、つながり具合は調べられませんでした。")
         return res
+    if wired and state.startswith("unavailable"):
+        # 有線で「使えない」は、ほとんどが LAN ケーブルが抜けているとき
+        other = f"（今は{_other_route_text(default_dev, states)}でネットにつながっています）" \
+            if default_dev and default_dev != iface else ""
+        add(INFO if other else NG,
+            "<b>LAN ケーブルがつながっていません。</b>有線で使うときは、ケーブルの両はし（パソコンとルーター）が"
+            "「カチッ」と奥まで挿さっているか、ルーターの電源が入っているかを確かめてください。" + other)
+        return res
     if state.startswith("unavailable") or state.startswith("unmanaged"):
-        add(INFO, "この Wi-Fi は今使えない状態です（電波オフや、別のソフトが管理している場合など）。")
+        what = "この LAN" if wired else "この Wi-Fi"
+        add(INFO, f"{what}は今使えない状態です（電波オフや、別のソフトが管理している場合など）。")
         return res
     if state.startswith("connecting"):
         add(INFO, "いま Wi-Fi につなごうとしています。少し待ってから「もう一度しらべる」を押してください。")
@@ -321,12 +330,15 @@ def check(dev, states=None, log=None, default_dev=None, wired=False):
             add(NG, "前回つなごうとした Wi-Fi が見つかりませんでした。ルーターの電源や、近くにあるかを確かめてください。",
                 "connect")
         elif wired:
-            carrier = _read_carrier(iface)
-            if carrier is False:
-                add(NG if not default_dev else INFO,
-                    "<b>LAN ケーブルがつながっていません。</b>ケーブルの両はし（パソコンとルーター）が"
-                    "「カチッ」と奥まで挿さっているか、ルーターの電源が入っているかを確かめてください。"
-                    + (f"（今は{_other_route_text(default_dev, states)}でネットにつながっています）" if default_dev else ""))
+            other = default_dev and default_dev != iface
+            other_text = f"（今は{_other_route_text(default_dev, states)}でネットにつながっています）" if other else ""
+            if _read_carrier(iface) is False:
+                add(INFO if other else NG,
+                    "<b>LAN ケーブルがつながっていません。</b>有線で使うときは、ケーブルの両はし（パソコンとルーター）が"
+                    "「カチッ」と奥まで挿さっているか、ルーターの電源が入っているかを確かめてください。" + other_text)
+            elif other:
+                add(INFO, "LAN ケーブルはつながっていますが、今は有線 LAN を使っていません" + other_text + "。"
+                          "有線で使いたいときは「つなぎ直す」を押してください。", "reconnect")
             else:
                 add(NG, "LAN ケーブルはつながっていますが、ネットにつながっていません。「つなぎ直す」を押してください。",
                     "reconnect")
