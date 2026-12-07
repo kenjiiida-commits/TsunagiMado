@@ -15,8 +15,9 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, detect, offline
-from .demo import DemoSession, NETWORK_NAME
-from .dialogs import CarryInDialog, OfflineGuideDialog, ScenarioDialog
+from . import netcheck
+from .demo import DemoSession
+from .dialogs import CarryInDialog, ConnectDialog, OfflineGuideDialog, ScenarioDialog
 
 APP_NAME = "つなぎ窓"
 
@@ -94,8 +95,9 @@ class DeviceCard(QFrame):
         super().__init__()
         self.window = window
         fg, bg, status_text = STATUS_LOOK[dev["status"]]
-        if result.get("demo_connected"):
-            status_text = f"✔ 動いています（「{NETWORK_NAME}」に接続中）"
+        checks = dev.get("checks") or {}
+        if dev["status"] == detect.OK and str(checks.get("state", "")).startswith("connected"):
+            status_text = f"✔ 動いています（「{checks.get('ssid') or checks.get('connection')}」に接続中）"
         self.setObjectName("card")
         self.setStyleSheet(f"""
             #card {{ background: {bg}; border: 2px solid {fg}; border-radius: 10px; }}
@@ -117,7 +119,8 @@ class DeviceCard(QFrame):
             f"今使っているドライバー：{dev['driver'] or 'なし'}",
         ]
         if dev["interfaces"]:
-            states = ", ".join(f"{n}（{'接続中' if s == 'up' else '未接続'}）"
+            conn_now = str((dev.get("checks") or {}).get("state", "")).startswith("connected")
+            states = ", ".join(f"{n}（{'接続中' if s == 'up' or conn_now else '未接続'}）"
                                for n, s in dev["iface_states"].items())
             info.append(f"Wi-Fi の窓口：{states}")
         detail = QLabel("<br>".join(info))
@@ -125,6 +128,8 @@ class DeviceCard(QFrame):
         lay.addWidget(detail)
 
         lay.addWidget(self._explain(dev, result))
+        if checks.get("items"):
+            lay.addWidget(ChecksBox(dev, checks, window))
 
         buttons = QHBoxLayout()
         for b in self._buttons(dev, result):
@@ -136,7 +141,9 @@ class DeviceCard(QFrame):
         st = dev["status"]
         rule = dev["rule"]
         if st == detect.OK:
-            text = "この Wi-Fi は正しく動いています。画面右上のメニューから Wi-Fi を選んでつなげます。"
+            text = "この Wi-Fi のドライバーは正しく動いています。"
+            if dev.get("checks"):
+                text += "下は「つながり具合」を調べた結果です。"
         elif st == detect.RADIO_OFF:
             rf = dev.get("rfkill") or {}
             if rf.get("hard"):
@@ -206,6 +213,149 @@ class DeviceCard(QFrame):
         return btns
 
 
+LEVEL_LOOK = {
+    netcheck.OK: ("✔", "#1b7f3b"),
+    netcheck.WARN: ("⚠", "#a15c00"),
+    netcheck.NG: ("✖", "#b3261e"),
+    netcheck.INFO: ("ℹ", "#3b5ea8"),
+}
+
+ACTION_TEXT = {
+    "connect": "Wi-Fi につなぐ",
+    "reconnect": "つなぎ直す",
+    "dns_change": "DNS を変える",
+    "dns_revert": "DNS を元に戻す",
+    "powersave_off": "省電力を切る（切れにくくする）",
+    "powersave_revert": "省電力を元に戻す",
+    "realtek_fix": "Realtek 向けの対策をする",
+    "realtek_revert": "Realtek 向けの対策をやめる",
+}
+
+
+class ChecksBox(QFrame):
+    """Wi-Fi の「つながり具合」の一覧と、直すボタン。"""
+
+    def __init__(self, dev, checks, window):
+        super().__init__()
+        self.setObjectName("checks")
+        self.setStyleSheet("#checks { background: rgba(255,255,255,0.75); border: 1px solid #b9cbbf;"
+                           " border-radius: 8px; } QLabel { background: transparent; }")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 10)
+        lay.addWidget(QLabel("<b>つながり具合</b>"))
+        actions = []
+        for it in checks["items"]:
+            icon, color = LEVEL_LOOK.get(it["level"], ("・", "#333"))
+            lb = QLabel(f"<span style='color:{color}; font-weight:bold'>{icon}</span>　{it['text']}")
+            lb.setWordWrap(True)
+            lay.addWidget(lb)
+            if it.get("action") and it["action"] not in actions:
+                actions.append(it["action"])
+        row = QHBoxLayout()
+        connected = str(checks.get("state", "")).startswith("connected")
+        for i, a in enumerate(actions):
+            text = ACTION_TEXT.get(a, a)
+            if a == "connect" and connected:
+                text = "別の Wi-Fi につなぐ"
+            b = _button(text, bold=(i == 0 and not connected) or a != "connect")
+            b.clicked.connect(lambda _=False, act=a: window.wifi_action(act, dev, checks))
+            row.addWidget(b)
+        row.addStretch()
+        if actions:
+            lay.addLayout(row)
+
+
+BT_LOOK = {
+    detect.OK: ("#1b7f3b", "#e6f4ea", "✔ 動いています"),
+    detect.RADIO_OFF: ("#a15c00", "#fff4e0", "⚠ Bluetooth がオフになっています"),
+    detect.NEED_FIRMWARE: ("#a15c00", "#fff4e0", "⚠ ドライバーはあるが動いていません"),
+    detect.UNKNOWN: ("#555555", "#f1f1f1", "？ ドライバーが見つかりません"),
+}
+
+
+class BtCard(QFrame):
+    def __init__(self, b, service, result, window):
+        super().__init__()
+        status = b["status"]
+        if status == detect.OK and service in ("inactive", "missing"):
+            status = detect.NEED_FIRMWARE  # 色だけ注意にする
+        fg, bg, status_text = BT_LOOK[status]
+        if b["status"] == detect.OK and service == "inactive":
+            status_text = "⚠ Bluetooth の仕組みが止まっています"
+        elif b["status"] == detect.OK and service == "missing":
+            status_text = "⚠ Bluetooth を使うためのソフトが入っていません"
+        self.setObjectName("card")
+        self.setStyleSheet(f"#card {{ background: {bg}; border: 2px solid {fg}; border-radius: 10px; }}"
+                           " QLabel { background: transparent; }")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 14)
+        kind = "内蔵 Bluetooth" if b["internal"] else "Bluetooth 子機"
+        title = QLabel(f"<b style='font-size:15pt'>{kind}：{b['name']}</b>")
+        title.setWordWrap(True)
+        lay.addWidget(title)
+        lay.addWidget(QLabel(f"<b style='color:{fg}; font-size:14pt'>{status_text}</b>"))
+        info = [f"チップの種類：{b['family']}", f"ID：{b['vendor']}:{b['device']}",
+                f"今使っているドライバー：{b['driver'] or 'なし'}"]
+        if b["hcis"]:
+            mark = ""
+            if b.get("is_default") is True:
+                mark = "　← Ubuntu がふだん使うのはこちら"
+            elif b.get("is_default") is False:
+                mark = "　（ふだんは使われていません）"
+            info.append(f"Bluetooth の窓口：{', '.join(b['hcis'])}{mark}")
+        detail = QLabel("<br>".join(info))
+        detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(detail)
+
+        st = b["status"]
+        buttons = []
+        if st == detect.RADIO_OFF:
+            if b["rfkill"].get("hard"):
+                text = "パソコン本体のスイッチやキーで、電波が切られています。スイッチやキーでオンにしてください。"
+            else:
+                text = "Bluetooth が設定でオフになっています。「Bluetooth をオンにする」を押すと使えます。"
+                buttons.append(("Bluetooth をオンにする", window.bt_power_on))
+        elif st == detect.NEED_FIRMWARE:
+            text = ("ドライバーは読み込まれていますが、Bluetooth として動いていません。"
+                    "ファームウェア（チップを動かすための小さなデータ）が足りないことが多いです。<br>" + b["note"])
+            if b.get("firmware_errors"):
+                text += "<br><small>起動時の記録：" + "<br>".join(
+                    e.replace("<", "&lt;") for e in b["firmware_errors"][:3]) + "</small>"
+            if result["internet"]:
+                buttons.append(("linux-firmware を入れ直す",
+                                lambda: window.install_package("linux-firmware", True)))
+            else:
+                buttons.append(("ネットがないときは", lambda: window.open_offline_guide(0)))
+        elif st == detect.UNKNOWN:
+            text = ("Bluetooth の機器は見つかりましたが、ドライバーが動いていません。" + b["note"]
+                    + "<br>Ubuntu を最新にする（ソフトウェアの更新）と動くようになることがあります。")
+        else:
+            text = "この Bluetooth は正しく動いています。画面右上のメニューから Bluetooth の機器とつなげます。"
+            if b.get("is_default") is False:
+                text = ("この Bluetooth も正しく動いていますが、Ubuntu はふだん、もう一方の Bluetooth を使います。"
+                        "こちらだけを使いたいときは、上のお知らせを見てください。")
+            if b["vendor"] == "0a12":
+                text += "<br>" + b["note"]
+        if st == detect.OK and service == "inactive":
+            text = ("Bluetooth のドライバーは動いていますが、Bluetooth の仕組み（bluetooth サービス）が止まっています。"
+                    "「Bluetooth の仕組みを動かす」を押してください。")
+            buttons.append(("Bluetooth の仕組みを動かす", window.bt_start_service))
+        elif st == detect.OK and service == "missing":
+            text = ("Bluetooth のドライバーは動いていますが、Bluetooth を使うためのソフト（bluez）が入っていません。")
+            if result["internet"]:
+                buttons.append(("bluez を入れる", lambda: window.install_package("bluez", False)))
+        lb = QLabel(text)
+        lb.setWordWrap(True)
+        lay.addWidget(lb)
+        row = QHBoxLayout()
+        for i, (t, slot) in enumerate(buttons):
+            btn = _button(t, bold=(i == 0))
+            btn.clicked.connect(slot)
+            row.addWidget(btn)
+        row.addStretch()
+        lay.addLayout(row)
+
+
 class NoticeBox(QFrame):
     """上に出すお知らせ（文と、いくつかのボタン）。"""
 
@@ -260,7 +410,7 @@ class MainWindow(QMainWindow):
 
         root.addWidget(QLabel(
             f"<span style='font-size:20pt; font-weight:bold'>{APP_NAME}</span>"
-            "　<span style='font-size:11pt'>Wi-Fi のドライバーを調べて、ボタン1つで入れます</span>"))
+            "　<span style='font-size:11pt'>Wi-Fi と Bluetooth を調べて、つながるまで手伝います</span>"))
 
         bar = QHBoxLayout()
         self.check_btn = _button("しらべる", bold=True, height=42)
@@ -365,7 +515,7 @@ class MainWindow(QMainWindow):
         if result.get("demo_connected"):
             self.notices.addWidget(NoticeBox(
                 "good", f"<span style='font-size:14pt'><b>🎉 Wi-Fi につながりました！</b></span><br>"
-                        f"「{NETWORK_NAME}」に接続しています。スマホのテザリングや LAN ケーブルは外してかまいません。"))
+                        f"「{self.demo.connected_ssid}」に接続しています。スマホのテザリングや LAN ケーブルは外してかまいません。"))
         needs = any(d["status"] in NEEDS for d in result["devices"])
         if not result["internet"]:
             btns = [("スマホなどで一時的につなぐ", lambda: self.open_offline_guide(0)),
@@ -389,6 +539,8 @@ class MainWindow(QMainWindow):
                 "<b>青い画面（MOK の登録）</b>が出ます。そのときは「Enroll MOK」を選び、"
                 "入れるときに決めたパスワードを入力してください。"))
 
+        if result.get("bluetooth") is not None:
+            self.cards_lay.addWidget(QLabel("<span style='font-size:15pt; font-weight:bold'>Wi-Fi</span>"))
         if not result["devices"]:
             lb = QLabel(
                 "<b style='font-size:14pt'>Wi-Fi の機器が見つかりませんでした。</b><br><br>"
@@ -401,6 +553,28 @@ class MainWindow(QMainWindow):
             self.cards_lay.addWidget(lb)
         for dev in result["devices"]:
             self.cards_lay.addWidget(DeviceCard(dev, result, self))
+
+        btr = result.get("bluetooth")
+        if btr is not None:
+            self.cards_lay.addWidget(QLabel("<span style='font-size:15pt; font-weight:bold'>Bluetooth</span>"))
+            if not btr["devices"]:
+                gray = QLabel("<span style='color:#666'>Bluetooth の機器は見つかりませんでした。</span>")
+                self.cards_lay.addWidget(gray)
+            if btr.get("multiple"):
+                default = next((b for b in btr["devices"] if b.get("is_default")), None)
+                others = [b for b in btr["devices"] if b.get("is_default") is False]
+                name_d = default["name"] if default else "hci0"
+                name_o = "、".join(b["name"] for b in others)
+                self.cards_lay.addWidget(NoticeBox(
+                    "info",
+                    f"ℹ <b>Bluetooth が {len(others) + 1} つあります。</b>"
+                    f"Ubuntu の設定画面は、ふつう1つだけ（「{name_d}」）を使います。"
+                    f"「{name_o}」をつないでいても、そちらは使われないことがあります。<br>"
+                    "<small>片方だけ使いたいときは、使わない USB 子機を抜くか、"
+                    "内蔵の方を使わないなら UEFI（BIOS）の設定で内蔵 Bluetooth を「無効」にすると、"
+                    "迷わずにすみます。</small>"))
+            for b in btr["devices"]:
+                self.cards_lay.addWidget(BtCard(b, btr.get("service"), result, self))
         self.cards_lay.addStretch()
 
     def copy_report(self):
@@ -498,7 +672,11 @@ class MainWindow(QMainWindow):
         if self.demo:
             QMessageBox.information(self, APP_NAME, "お試しモードなので、実際には何もしません。")
             return
-        # まず NetworkManager に頼む（パスワード不要）。だめなら管理者権限で rfkill。
+        # まず NetworkManager に頼む（パスワード不要）。次に rfkill、だめなら管理者権限で rfkill。
+        if self._quiet(["rfkill", "unblock", "wifi"]) and shutil.which("nmcli"):
+            self._quiet(["nmcli", "radio", "wifi", "on"])
+            self.start_diagnose()
+            return
         if shutil.which("nmcli"):
             self._show_log()
             self.log.clear()
@@ -511,6 +689,97 @@ class MainWindow(QMainWindow):
                 self.start_diagnose()
                 return
         self._run_root(["rfkill", "unblock", "wifi"], "電波をオンにしています")
+
+    @staticmethod
+    def _quiet(cmd, timeout=10000):
+        """パスワードのいらない短いコマンドを、その場で実行する。成功したら True。"""
+        if not shutil.which(cmd[0]):
+            return False
+        p = QProcess()
+        p.start(cmd[0], cmd[1:])
+        if not p.waitForFinished(timeout):
+            p.kill()
+            return False
+        return p.exitStatus() == QProcess.NormalExit and p.exitCode() == 0
+
+    def wifi_action(self, action, dev, checks):
+        if self._busy():
+            return
+        iface = checks.get("iface") or (dev["interfaces"] or [None])[0]
+        conn = checks.get("connection") or ""
+        if action == "connect":
+            ConnectDialog(self, iface).exec()
+            return
+        if self.demo:
+            QMessageBox.information(self, APP_NAME, "お試しモードなので、実際には何もしません。\n\n"
+                                    f"本物では「{ACTION_TEXT.get(action, action)}」を実行します。")
+            return
+        q = shlex.quote
+        if action == "reconnect":
+            args = ["connection", "up", "id", conn] if conn else ["device", "connect", iface]
+            self._start("nmcli", args, "つなぎ直しています", done_msg="つなぎ直しました。")
+        elif action in ("dns_change", "dns_revert"):
+            if not conn:
+                return
+            if action == "dns_change":
+                if QMessageBox.question(
+                        self, APP_NAME,
+                        f"この Wi-Fi（{conn}）で使う DNS を、{netcheck.DNS_SERVERS}"
+                        "（Cloudflare と Google の無料 DNS）に変えます。\n"
+                        "あとで「DNS を元に戻す」で戻せます。よろしいですか？") != QMessageBox.Yes:
+                    return
+                mod = f"ipv4.dns {q(netcheck.DNS_SERVERS)} ipv4.ignore-auto-dns yes"
+            else:
+                mod = "ipv4.dns '' ipv4.ignore-auto-dns no"
+            script = f"nmcli connection modify id {q(conn)} {mod} && nmcli connection up id {q(conn)}"
+            self._start("/bin/sh", ["-c", script], "DNS の設定を変えています",
+                        done_msg="DNS の設定を変えました。")
+        elif action == "powersave_off":
+            if QMessageBox.question(
+                    self, APP_NAME,
+                    "Wi-Fi の省電力を切って、切れにくくします。\n\n"
+                    "設定を変えるとき、ネットが数秒切れます。パスワードを聞かれたら、"
+                    "ログインのパスワードを入れてください。\nあとで「省電力を元に戻す」で戻せます。") != QMessageBox.Yes:
+                return
+            script = (f"printf '[connection]\\nwifi.powersave = 2\\n' > {q(netcheck.POWERSAVE_FILE)}"
+                      " && systemctl restart NetworkManager")
+            self._run_root(["/bin/sh", "-c", script], "省電力を切っています",
+                           done_msg="省電力を切りました。しばらく使ってみて、切れなくなったか確かめてください。")
+        elif action == "powersave_revert":
+            script = f"rm -f {q(netcheck.POWERSAVE_FILE)} && systemctl restart NetworkManager"
+            self._run_root(["/bin/sh", "-c", script], "省電力を元に戻しています",
+                           done_msg="省電力の設定を元に戻しました。")
+        elif action == "realtek_fix":
+            if QMessageBox.question(
+                    self, APP_NAME,
+                    "Realtek の Wi-Fi ドライバーの省電力を弱めて、切れにくくします。\n"
+                    "パソコンを再起動すると効きます。あとで「やめる」ボタンで元に戻せます。\n\nよろしいですか？") \
+                    != QMessageBox.Yes:
+                return
+            script = f"printf '%s' {q(netcheck.REALTEK_OPTIONS)} > {q(netcheck.REALTEK_FILE)}"
+            self._run_root(["/bin/sh", "-c", script], "Realtek 向けの対策を書き込んでいます",
+                           done_msg="書き込みました。パソコンを再起動すると効きます。")
+        elif action == "realtek_revert":
+            self._run_root(["rm", "-f", netcheck.REALTEK_FILE], "Realtek 向けの対策を消しています",
+                           done_msg="消しました。パソコンを再起動すると元に戻ります。")
+
+    def bt_power_on(self):
+        if self._busy():
+            return
+        if self.demo:
+            QMessageBox.information(self, APP_NAME, "お試しモードなので、実際には何もしません。")
+            return
+        if self._quiet(["rfkill", "unblock", "bluetooth"]):
+            self._quiet(["bluetoothctl", "power", "on"])
+            self.start_diagnose()
+            return
+        self._run_root(["rfkill", "unblock", "bluetooth"], "Bluetooth をオンにしています")
+
+    def bt_start_service(self):
+        if self._busy():
+            return
+        self._run_root(["systemctl", "enable", "--now", "bluetooth"], "Bluetooth の仕組みを動かしています",
+                       done_msg="Bluetooth の仕組みを動かしました。")
 
     def _confirm_install(self, name, reinstall, from_usb, dkms_terminal):
         verb = "入れ直し" if reinstall else "インストールし"
@@ -617,10 +886,13 @@ class MainWindow(QMainWindow):
         self.log_title.show()
         self.log.show()
 
-    def _run_root(self, cmd, title, after_install=False):
+    def _run_root(self, cmd, title, after_install=False, done_msg=None):
         if not shutil.which("pkexec"):
             QMessageBox.warning(self, APP_NAME, "pkexec が見つかりません。「sudo apt install pkexec」で入れてください。")
             return
+        self._start("pkexec", cmd, title, after_install, done_msg)
+
+    def _start(self, program, args, title, after_install=False, done_msg=None):
         self._show_log()
         self.log.clear()
         self.log.appendPlainText(f"▶ {title}…")
@@ -631,15 +903,16 @@ class MainWindow(QMainWindow):
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self._read_proc)
-        self.proc.finished.connect(lambda code, _s: self._proc_done(code, after_install))
-        self.proc.start("pkexec", cmd)
+        self.proc.finished.connect(lambda code, _s: self._proc_done(code, after_install, done_msg,
+                                                                    program == "pkexec"))
+        self.proc.start(program, args)
 
     def _read_proc(self):
         text = bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
         self.log.appendPlainText(text.rstrip())
         self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
 
-    def _proc_done(self, code, after_install):
+    def _proc_done(self, code, after_install, done_msg=None, root=True):
         self.check_btn.setEnabled(True)
         self.progress.hide()
         if code == 0:
@@ -648,8 +921,10 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, APP_NAME, "インストールが終わりました。\n\n"
                                         "パソコンを再起動すると Wi-Fi が使えるようになることが多いです。"
                                         "再起動したら、もう一度つなぎ窓で調べてみてください。")
+            elif done_msg:
+                QMessageBox.information(self, APP_NAME, done_msg)
             self.start_diagnose()
-        elif code in (126, 127):
+        elif root and code in (126, 127):
             self.log.appendPlainText("パスワードの入力がキャンセルされたので、何もしませんでした。")
         else:
             msg = friendly_error(self.log.toPlainText())

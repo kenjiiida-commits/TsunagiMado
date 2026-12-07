@@ -2,10 +2,10 @@
 
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, QProcess, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
-    QScrollArea, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from . import offline
@@ -300,3 +300,203 @@ class CarryInDialog(QDialog):
             return
         self.accept()
         self.window.install_local_debs(res["found"], self.pkg)
+
+
+# ====================================================================== Wi-Fi につなぐ
+class _Job(QObject):
+    done = Signal(object)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def run(self):
+        try:
+            self.done.emit(self.fn())
+        except Exception as e:  # 調べる途中の思わぬ失敗
+            self.done.emit(e)
+
+
+def run_later(owner, fn, callback):
+    """fn を別のスレッドで動かし、終わったら callback(結果) を画面側で呼ぶ。"""
+    th = QThread(owner)
+    job = _Job(fn)
+    job.moveToThread(th)
+    th.started.connect(job.run)
+    job.done.connect(callback)
+    job.done.connect(th.quit)
+    owner._jobs = getattr(owner, "_jobs", []) + [(th, job)]
+    th.start()
+
+
+def bars(signal):
+    n = 4 if signal >= 75 else 3 if signal >= 50 else 2 if signal >= 25 else 1
+    return "■" * n + "□" * (4 - n)
+
+
+def connect_error_text(out):
+    low = out.lower()
+    if "secrets were required" in low or "psk: property is invalid" in low or "no-secrets" in low:
+        return "パスワードが違うようです。大文字・小文字も確かめて、もう一度入れてください。"
+    if "no network with ssid" in low:
+        return "その Wi-Fi が見つかりませんでした。「探し直す」を押してください。"
+    if "timeout" in low or "timed out" in low:
+        return "時間内につながりませんでした。ルーターに近づいてもう一度試してください。"
+    if "not authorized" in low:
+        return "Wi-Fi の設定を変える許可がありませんでした。"
+    return "つながりませんでした。\n" + out.strip()[-300:]
+
+
+class ConnectDialog(QDialog):
+    def __init__(self, window, iface):
+        super().__init__(window)
+        self.window = window
+        self.iface = iface
+        self.demo = window.demo
+        self.networks = []
+        self.proc = None
+        self.setWindowTitle(f"{APP_NAME}：Wi-Fi につなぐ")
+        self.resize(560, 560)
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label("<span style='font-size:15pt; font-weight:bold'>Wi-Fi につなぐ</span><br>"
+                             "つなぎたい Wi-Fi を選んで、パスワードを入れてください。"
+                             "家の Wi-Fi の名前とパスワードは、たいていルーターのシールに書いてあります。"))
+        self.listw = QListWidget()
+        f = self.listw.font()
+        f.setPointSize(f.pointSize() + 2)
+        self.listw.setFont(f)
+        self.listw.currentRowChanged.connect(self._selected)
+        self.listw.itemDoubleClicked.connect(lambda _i: self._connect())
+        lay.addWidget(self.listw, 1)
+
+        self.rescan_btn = QPushButton("探し直す")
+        self.rescan_btn.clicked.connect(lambda: self.scan(True))
+        lay.addWidget(self.rescan_btn, 0, Qt.AlignLeft)
+
+        self.pw_label = QLabel("パスワード：")
+        self.pw = QLineEdit()
+        self.pw.setEchoMode(QLineEdit.Password)
+        self.pw.setMinimumHeight(36)
+        self.pw.returnPressed.connect(self._connect)
+        self.show_pw = QCheckBox("パスワードを表示する")
+        self.show_pw.toggled.connect(
+            lambda on: self.pw.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        row = QHBoxLayout()
+        row.addWidget(self.pw_label)
+        row.addWidget(self.pw, 1)
+        lay.addLayout(row)
+        lay.addWidget(self.show_pw)
+
+        self.status = _label("")
+        lay.addWidget(self.status)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        self.go = _big_button("つなぐ")
+        self.go.clicked.connect(self._connect)
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(44)
+        close.clicked.connect(self.reject)
+        btns.addWidget(self.go)
+        btns.addWidget(close)
+        lay.addLayout(btns)
+        self._selected(-1)
+        self.scan(False)
+
+    # ---------------------------------------------------- 一覧
+    def scan(self, force):
+        self.listw.clear()
+        self.status.setText("近くの Wi-Fi を探しています…")
+        self.rescan_btn.setEnabled(False)
+        if self.demo:
+            QTimer.singleShot(900, lambda: self._show_list(self.demo.networks()))
+            return
+        from . import netcheck
+        run_later(self, lambda: netcheck.wifi_list(self.iface, "yes" if force else "auto"), self._show_list)
+
+    def _show_list(self, nets):
+        self.rescan_btn.setEnabled(True)
+        if isinstance(nets, Exception) or not nets:
+            self.networks = []
+            self.status.setText("Wi-Fi が見つかりませんでした。ルーターの電源を確かめて「探し直す」を押してください。")
+            return
+        self.networks = nets
+        for n in nets:
+            from .netcheck import band
+            lock = "🔒" if n["security"] else "　"
+            cur = "　（接続中）" if n["in_use"] else ""
+            self.listw.addItem(QListWidgetItem(
+                f"{bars(n['signal'])}  {lock} {n['ssid']}　{band(n['freq'])}{cur}"))
+        self.status.setText(f"{len(nets)} 個の Wi-Fi が見つかりました。電波の強い順に並んでいます。")
+        self.listw.setCurrentRow(0)
+
+    def _current(self):
+        i = self.listw.currentRow()
+        return self.networks[i] if 0 <= i < len(self.networks) else None
+
+    def _selected(self, _row):
+        n = self._current()
+        secured = bool(n and n["security"])
+        for w in (self.pw_label, self.pw, self.show_pw):
+            w.setVisible(secured)
+        self.go.setEnabled(n is not None)
+        if n and "802.1X" in n["security"]:
+            self.status.setText("この Wi-Fi は会社や学校向けの方式（エンタープライズ）です。"
+                                "「つなぐ」を押すと、Ubuntu の設定画面を開きます。")
+        elif n and not n["security"]:
+            self.status.setText("この Wi-Fi はパスワードなしです。だれでも中身を見られることがあるので、"
+                                "大事な情報のやりとりには気をつけてください。")
+
+    # ---------------------------------------------------- つなぐ
+    def _connect(self):
+        n = self._current()
+        if not n or (self.proc and self.proc.state() != QProcess.NotRunning):
+            return
+        if "802.1X" in n["security"]:
+            QProcess.startDetached("gnome-control-center", ["wifi"])
+            return
+        pw = self.pw.text()
+        if n["security"] and not pw and not n["in_use"]:
+            self.status.setText("パスワードを入れてください。")
+            self.pw.setFocus()
+            return
+        self.go.setEnabled(False)
+        self.status.setText(f"「{n['ssid']}」につないでいます…")
+        if self.demo:
+            QTimer.singleShot(1600, lambda: self._demo_done(n, pw))
+            return
+        args = ["device", "wifi", "connect", n["ssid"]]
+        if n["security"] and pw:
+            args += ["password", pw]
+        args += ["ifname", self.iface]
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.MergedChannels)
+        env = self.proc.processEnvironment()
+        env.insert("LANG", "C")
+        env.insert("LC_ALL", "C")
+        self.proc.setProcessEnvironment(env)
+        self.proc.finished.connect(lambda code, _s: self._done(n, code))
+        self.proc.start("nmcli", args)
+
+    def _done(self, n, code):
+        out = bytes(self.proc.readAll()).decode(errors="replace")
+        self.go.setEnabled(True)
+        if code == 0:
+            self._success(n)
+        else:
+            self.status.setText("✖ " + connect_error_text(out))
+
+    def _demo_done(self, n, pw):
+        self.go.setEnabled(True)
+        if n["security"] and len(pw) < 8:
+            self.status.setText("✖ " + connect_error_text("Secrets were required"))
+            return
+        self.demo.connected_ssid = n["ssid"]
+        self._success(n)
+
+    def _success(self, n):
+        self.pw.clear()
+        QMessageBox.information(self, APP_NAME, f"「{n['ssid']}」につながりました！")
+        self.accept()
+        self.window.start_diagnose()

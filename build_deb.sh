@@ -26,10 +26,10 @@ Section: admin
 Priority: optional
 Architecture: all
 Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, pciutils, pkexec | policykit-1
-Recommends: ubuntu-drivers-common, mokutil, rfkill
+Recommends: network-manager, ubuntu-drivers-common, mokutil, rfkill, iw, iputils-ping, bluez
 Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/TsunagiMado
-Description: Find and install Wi-Fi drivers on Ubuntu
+Description: Fix Wi-Fi and Bluetooth problems on Ubuntu
  TsunagiMado (Tsunagi-mado) checks the Wi-Fi chips in your PC and USB
  Wi-Fi adapters, explains why Wi-Fi is not working (missing driver,
  missing firmware, radio turned off), and installs the right driver
@@ -38,6 +38,11 @@ Description: Find and install Wi-Fi drivers on Ubuntu
  No internet? It guides you through USB tethering and wired LAN, or
  writes a download list to a USB stick so you can fetch the driver
  files on another computer and install them offline.
+ .
+ Once the driver works, it checks the connection step by step (signal
+ strength, IP address, router, internet, DNS) and explains what is wrong.
+ It can connect to a Wi-Fi network, turn off Wi-Fi power saving to stop
+ frequent disconnects, and check Bluetooth adapters too.
  .
  Includes a demo mode that replays the whole flow without changing
  anything on your PC.

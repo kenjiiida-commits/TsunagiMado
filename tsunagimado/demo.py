@@ -46,6 +46,14 @@ SCENARIOS = {
 
 NETWORK_NAME = "Home-WiFi-5G"
 
+DEMO_NETWORKS = [
+    {"ssid": "Home-WiFi-2G", "signal": 92, "security": "WPA2", "freq": 2437, "in_use": False},
+    {"ssid": "Home-WiFi-5G", "signal": 84, "security": "WPA2", "freq": 5180, "in_use": False},
+    {"ssid": "aterm-3f2a1c-g", "signal": 58, "security": "WPA2", "freq": 2412, "in_use": False},
+    {"ssid": "Buffalo-G-7E20", "signal": 41, "security": "WPA2 WPA3", "freq": 2462, "in_use": False},
+    {"ssid": "Free_Wi-Fi", "signal": 22, "security": "", "freq": 2437, "in_use": False},
+]
+
 
 class DemoSession:
     def __init__(self, scenario):
@@ -58,21 +66,44 @@ class DemoSession:
         self.tethering = False
         self.installed = False
         self.rebooted = False
+        self.connected_ssid = None
 
-    @property
-    def connected(self):
-        return self.rebooted
+    def networks(self):
+        return [dict(n, in_use=(n["ssid"] == self.connected_ssid)) for n in DEMO_NETWORKS]
+
+    def checks(self):
+        iface = self.s["iface"]
+        if not self.connected_ssid:
+            return {"iface": iface, "state": "disconnected", "connection": "", "ssid": "",
+                    "signal": None, "band": "",
+                    "items": [{"level": "ng", "action": "connect",
+                               "text": "Wi-Fi はまだどこにもつながっていません。「Wi-Fi につなぐ」から選んでつないでください。"}]}
+        n = next(x for x in self.networks() if x["in_use"])
+        from .netcheck import band
+        b = band(n["freq"])
+        return {"iface": iface, "state": "connected", "connection": n["ssid"], "ssid": n["ssid"],
+                "signal": n["signal"], "band": b, "items": [
+                    {"level": "ok", "action": "connect", "text": f"「{n['ssid']}」につながっています（{b}）。"},
+                    {"level": "ok", "action": None, "text": f"電波の強さ：<b>強い</b>（{n['signal']}%）"},
+                    {"level": "ok", "action": None, "text": "IP アドレス：192.168.1.23"},
+                    {"level": "ok", "action": None, "text": "ルーターまで届いています。"},
+                    {"level": "ok", "action": None, "text": "インターネットまで届いています。"},
+                    {"level": "ok", "action": None, "text": "ホームページの名前も引けています（DNS は正常）。"},
+                    {"level": "info", "action": "powersave_off",
+                     "text": "省電力：<b>オン</b>。Wi-Fi がよく切れるときは、省電力を切ると直ることがあります。"},
+                ]}
 
     def result(self):
         s = self.s
         rule = knowledge.find_rule(s["bus"], s["vendor"], s["device"]) or knowledge.UNKNOWN_RULE
         works = self.installed and self.rebooted
+        connected = works and bool(self.connected_ssid)
         dev = {
             "bus": s["bus"], "address": s["address"], "sysfs": "", "vendor": s["vendor"],
             "device": s["device"], "name": s["name"], "known": True, "rule": rule,
             "driver": s["driver_after"] if works else "",
             "interfaces": [s["iface"]] if works else [],
-            "iface_states": {s["iface"]: "up"} if works else {},
+            "iface_states": {s["iface"]: "up" if connected else "down"} if works else {},
             "rfkill": {"soft": False, "hard": False},
             "status": detect.OK if works else detect.NEED_DRIVER,
             "ubuntu_suggest": s["suggest"],
@@ -80,15 +111,18 @@ class DemoSession:
                           "installed": s["version"] if self.installed else None,
                           "candidate": s["version"]}],
         }
+        if works:
+            dev["checks"] = self.checks()
         return {
             "devices": [dev],
+            "bluetooth": None,
             "rfkill": {"soft": False, "hard": False},
-            "internet": self.internet or works,
+            "internet": self.internet or connected,
             "secure_boot": False,
             "kernel": "7.0.0-44-generic",
             "firmware_errors": [],
             "demo": True,
-            "demo_connected": works,
+            "demo_connected": connected,
         }
 
     def files(self):

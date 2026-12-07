@@ -182,10 +182,15 @@ WIFI_LOG_WORDS = ("iwlwifi", "rtw88", "rtw89", "rtl8", "mt76", "mt79", "mt76", "
                   "ath10k", "ath11k", "ath12k", "brcmfmac", "brcmsmac", "b43", "wl:", "wlan", "wlp", "wlx")
 
 
-def firmware_errors():
+def kernel_log():
+    return _run(["journalctl", "-k", "-b", "--no-pager", "-q"], timeout=20)
+
+
+def firmware_errors(out=None):
     """起動時の記録から Wi-Fi のファームウェア関係の失敗を拾う（読めなければ空）。
     グラフィック（nouveau など）のエラーはまぎらわしいので除く。"""
-    out = _run(["journalctl", "-k", "-b", "--no-pager", "-q"], timeout=20)
+    if out is None:
+        out = kernel_log()
     lines = []
     for line in out.splitlines():
         low = line.lower()
@@ -229,11 +234,13 @@ OK, NEED_DRIVER, NEED_FIRMWARE, RADIO_OFF, UNKNOWN = (
 
 
 def diagnose():
+    from . import bt, netcheck
     ifaces = wireless_interfaces()
     devices = pci_wifi_devices(ifaces) + usb_wifi_devices(ifaces)
     rf = rfkill_state()
     suggestions = ubuntu_drivers_suggestions() if devices else {}
-    fw_errors = firmware_errors() if devices else []
+    klog = kernel_log()
+    fw_errors = firmware_errors(klog) if devices else []
     pkg_cache = {}
 
     def pkg_info(p):
@@ -270,8 +277,22 @@ def diagnose():
             d["status"] = UNKNOWN
         d["iface_states"] = {n: _iface_state(n) for n in d["interfaces"]}
 
+    # ドライバーが動いている Wi-Fi は「つながり具合」も調べる
+    if any(d["status"] == OK for d in devices) and netcheck.nm_available():
+        states = netcheck.device_states()
+        nmlog = netcheck.nm_log()
+        default_dev = netcheck.default_route_device()
+        for d in devices:
+            if d["status"] == OK:
+                try:
+                    d["checks"] = netcheck.check(d, states, nmlog, default_dev)
+                except Exception as e:  # 調べきれなくても全体は止めない
+                    d["checks"] = {"items": [{"level": "info", "text": f"つながり具合を調べられませんでした（{e}）",
+                                              "action": None}]}
+
     return {
         "devices": devices,
+        "bluetooth": bt.diagnose(klog),
         "rfkill": rf,
         "internet": has_internet_route(),
         "secure_boot": secure_boot_enabled(),
@@ -314,6 +335,22 @@ def report_text(result):
             f"  Ubuntu のおすすめ: {', '.join(p for p, _ in d['ubuntu_suggest']) or 'なし'}",
             "",
         ]
+    for d in result["devices"]:
+        c = d.get("checks")
+        if c:
+            lines.append(f"[{d['address']}] つながり具合: 状態={c.get('state')} 接続先={c.get('ssid') or c.get('connection')} 電波={c.get('signal')}")
+            for it in c["items"]:
+                lines.append(f"  {it['level']}: " + re.sub(r"<[^>]+>", "", it["text"]))
+            lines.append("")
+    btr = result.get("bluetooth") or {}
+    if btr.get("devices"):
+        lines.append(f"Bluetooth（サービス: {btr.get('service')}）")
+        for b in btr["devices"]:
+            lines += [f"  [{b['bus'].upper()} {b['address']}] {b['name']}  ID {b['vendor']}:{b['device']}",
+                      f"    種類: {b['family']} / ドライバー: {b['driver'] or 'なし'} / hci: {', '.join(b['hcis']) or 'なし'}"
+                      f" / 状態: {STATUS_TEXT.get(b['status'], b['status'])} / 電波: {_rf_text(b['rfkill'])}"]
+            lines += ["    " + x for x in b.get("firmware_errors", [])]
+        lines.append("")
     if result["firmware_errors"]:
         lines.append("ファームウェア関係のエラー:")
         lines += ["  " + x for x in result["firmware_errors"]]

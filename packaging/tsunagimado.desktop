@@ -2,13 +2,13 @@
 Type=Application
 Name=TsunagiMado
 Name[ja]=つなぎ窓
-Comment=Find and install Wi-Fi drivers
-Comment[ja]=Wi-Fi のドライバーを調べて入れる
+Comment=Fix Wi-Fi and Bluetooth problems
+Comment[ja]=Wi-Fi と Bluetooth を調べて、つながるまで手伝う
 Exec=tsunagimado
 Icon=tsunagimado
 Terminal=false
 Categories=System;Settings;HardwareSettings;Network;
-Keywords=wifi;wireless;driver;network;ドライバー;無線;
+Keywords=wifi;wireless;driver;network;bluetooth;ドライバー;無線;
 Actions=demo;
 
 [Desktop Action demo]
