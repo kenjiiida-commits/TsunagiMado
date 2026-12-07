@@ -44,6 +44,8 @@ Description: Fix Wi-Fi, wired LAN and Bluetooth problems on Ubuntu
  It can connect to a Wi-Fi network, turn off Wi-Fi power saving to stop
  frequent disconnects, and check Bluetooth adapters and wired LAN too.
  .
+ It also records response time and speed automatically (hourly, etc.)
+ and shows them by time of day, so you can compare internet lines.
  It also measures your internet speed, shows a history of unexpected
  disconnections (so you can see whether a fix worked), and can hand the
  diagnosis to TazuneMado, a local AI helper.

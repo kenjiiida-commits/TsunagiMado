@@ -1,10 +1,11 @@
 """つなぎ窓の小窓（ダイアログ）たち。"""
 
 import os
+import re
 
 from PySide6.QtCore import QObject, QProcess, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -616,7 +617,13 @@ class SpeedDialog(QDialog):
                          "上り（アップロード）は、無料で使える測定先がないため測っていません。</small>")
         self.result.setText("<br>".join(lines))
         if not self.demo:
-            from . import history
+            from . import history, record
+            try:  # 手で測った結果も「回線の記録」に入れる
+                record.add_record({"time": history.now_text(), "ping": r.get("ping"),
+                                   "ping_router": r.get("ping_router"), "ping6": r.get("ping6"),
+                                   "down": round(r["down"], 1), "online": True}, source="manual")
+            except OSError:
+                pass
             history.add_speed({"down": round(r["down"], 1), "up": round(r["up"], 1) if r.get("up") else None,
                                "ping": r.get("ping"), "ping_router": r.get("ping_router"),
                                "ping_host": r.get("ping_host"), "ping6": r.get("ping6"),
@@ -775,3 +782,324 @@ class AdapterGuideDialog(QDialog):
         close.setMinimumHeight(40)
         close.clicked.connect(self.accept)
         lay.addWidget(close, 0, Qt.AlignRight)
+
+
+# ====================================================================== 回線の記録
+LABEL_COLORS = ["#e95420", "#2f6fb3", "#1b7f3b", "#8e44ad"]
+
+
+class HourChart(QWidget):
+    """時間帯ごとの平均（ラベルごとに色分けした棒）。"""
+
+    def __init__(self, data, unit="ms"):
+        super().__init__()
+        self.data, self.unit = data, unit
+        self.setMinimumHeight(220)
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QColor, QPainter, QPen
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        left, right, top, bottom = 44, 10, 28, 34
+        labels = list(self.data)
+        vals = [v for vs in self.data.values() for v in vs if v is not None]
+        top_val = max(vals + [10]) * 1.1
+        p.setPen(QPen(QColor("#999")))
+        p.drawLine(left, h - bottom, w - right, h - bottom)
+        for frac in (0, 0.5, 1):
+            v = top_val * frac
+            y = h - bottom - (h - top - bottom) * frac
+            p.drawText(0, int(y) - 8, left - 6, 16, Qt.AlignRight | Qt.AlignVCenter, f"{v:.0f}")
+        p.drawText(0, 2, left + 60, 16, Qt.AlignLeft, self.unit)
+        cw = (w - left - right) / 24
+        n = max(len(labels), 1)
+        for hour in range(24):
+            x0 = left + hour * cw
+            for i, label in enumerate(labels):
+                v = self.data[label][hour]
+                if v is None:
+                    continue
+                bw = cw * 0.8 / n
+                bh = (h - top - bottom) * v / top_val
+                p.fillRect(int(x0 + cw * 0.1 + i * bw), int(h - bottom - bh), max(int(bw) - 1, 1), int(bh),
+                           QColor(LABEL_COLORS[i % len(LABEL_COLORS)]))
+            if hour % 3 == 0:
+                p.setPen(QPen(QColor("#555")))
+                p.drawText(int(x0) - 6, h - bottom + 4, int(cw) + 20, 16, Qt.AlignLeft, f"{hour}時")
+        # 凡例
+        x = left + 10
+        for i, label in enumerate(labels):
+            p.fillRect(x, 8, 12, 12, QColor(LABEL_COLORS[i % len(LABEL_COLORS)]))
+            p.setPen(QPen(QColor("#333")))
+            p.drawText(x + 16, 4, 220, 18, Qt.AlignLeft | Qt.AlignVCenter, label)
+            x += 30 + p.fontMetrics().horizontalAdvance(label)
+        p.end()
+
+
+class DayChart(QWidget):
+    """日ごとの平均（ラベルごとの折れ線）。"""
+
+    def __init__(self, table, unit):
+        super().__init__()
+        self.table, self.unit = table, unit
+        self.setMinimumHeight(180)
+
+    def paintEvent(self, _e):
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QColor, QPainter, QPen
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        left, right, top, bottom = 44, 10, 20, 34
+        labels = []
+        for _d, vals in self.table:
+            for k in vals:
+                if k not in labels:
+                    labels.append(k)
+        allv = [v for _d, vals in self.table for v in vals.values() if v is not None]
+        top_val = max(allv + [10]) * 1.1
+        n = len(self.table)
+        cw = (w - left - right) / max(n - 1, 1)
+        p.setPen(QPen(QColor("#999")))
+        p.drawLine(left, h - bottom, w - right, h - bottom)
+        for frac in (0, 0.5, 1):
+            y = h - bottom - (h - top - bottom) * frac
+            p.drawText(0, int(y) - 8, left - 6, 16, Qt.AlignRight | Qt.AlignVCenter, f"{top_val * frac:.0f}")
+        p.drawText(0, 0, left + 60, 16, Qt.AlignLeft, self.unit)
+        step = max(1, n // 10)
+        for i, (d, _v) in enumerate(self.table):
+            if i % step == 0:
+                p.setPen(QPen(QColor("#555")))
+                p.drawText(int(left + i * cw) - 14, h - bottom + 4, 40, 16, Qt.AlignLeft, f"{d.month}/{d.day}")
+        for li, label in enumerate(labels):
+            pen = QPen(QColor(LABEL_COLORS[li % len(LABEL_COLORS)]))
+            pen.setWidth(2)
+            p.setPen(pen)
+            prev = None
+            for i, (_d, vals) in enumerate(self.table):
+                v = vals.get(label)
+                if v is None:
+                    prev = None
+                    continue
+                pt = QPointF(left + i * cw, h - bottom - (h - top - bottom) * v / top_val)
+                if prev is not None:
+                    p.drawLine(prev, pt)
+                p.drawEllipse(pt, 2.5, 2.5)
+                prev = pt
+        p.end()
+
+
+class RecordDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        from . import record
+        self.record = record
+        self.window = window
+        self.demo = window.demo
+        self.setWindowTitle(f"{APP_NAME}：回線の記録")
+        self.resize(860, 820)
+        self.lay = QVBoxLayout(self)
+        self.lay.addWidget(_label(
+            "<span style='font-size:15pt; font-weight:bold'>回線の記録</span><br>"
+            "決まった時間ごとに、応答の速さと下りの速さを自動で測って記録します。"
+            "つなぎ窓を開いていなくても、パソコンがついている間は記録が続きます。"
+            "回線に名前を付けておくと、回線を替えたあとに時間帯ごとに比べられます。"))
+
+        # ---- 設定
+        box = QFrame()
+        box.setObjectName("setbox")
+        box.setStyleSheet("#setbox { background:#f6f6f6; border:1px solid #ddd; border-radius:8px; }"
+                          " QLabel { background: transparent; }")
+        bl = QVBoxLayout(box)
+        self.state = _label("")
+        bl.addWidget(self.state)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("間隔："))
+        self.interval = QComboBox()
+        for key, (name, _cal) in record.INTERVALS.items():
+            self.interval.addItem(name, key)
+        row.addWidget(self.interval)
+        self.with_speed = QCheckBox("下りの速さも測る（1回 最大 約10MB）")
+        row.addWidget(self.with_speed)
+        row.addStretch()
+        bl.addLayout(row)
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("いまの回線の名前："))
+        self.label_edit = QLineEdit()
+        self.label_edit.setPlaceholderText("例：ソフトバンクエアー")
+        self.label_edit.setMaximumWidth(280)
+        row2.addWidget(self.label_edit)
+        save = QPushButton("名前を保存")
+        save.clicked.connect(self._save_label)
+        row2.addWidget(save)
+        row2.addStretch()
+        bl.addLayout(row2)
+        row3 = QHBoxLayout()
+        self.toggle = _big_button("記録を始める")
+        self.toggle.clicked.connect(self._toggle)
+        now = QPushButton("今すぐ1回測る")
+        now.setMinimumHeight(44)
+        now.clicked.connect(self._measure_now)
+        row3.addWidget(self.toggle)
+        row3.addWidget(now)
+        row3.addStretch()
+        bl.addLayout(row3)
+        self.lay.addWidget(box)
+
+        # ---- 期間とグラフ
+        prow = QHBoxLayout()
+        prow.addWidget(QLabel("<b>表示する期間：</b>"))
+        self.period = QComboBox()
+        for name, days in (("7日", 7), ("30日", 30), ("90日", 90), ("全部", None)):
+            self.period.addItem(name, days)
+        self.period.setCurrentIndex(1)
+        self.period.currentIndexChanged.connect(self.refresh)
+        prow.addWidget(self.period)
+        prow.addStretch()
+        csv_btn = QPushButton("CSV に書き出す")
+        csv_btn.setToolTip("表計算ソフトで開いたり、回線の会社に見せたりできます")
+        csv_btn.clicked.connect(self._export_csv)
+        prow.addWidget(csv_btn)
+        self.lay.addLayout(prow)
+
+        self.body = QWidget()
+        self.body_lay = QVBoxLayout(self.body)
+        self.body_lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.addWidget(_scrolled(self.body), 1)
+
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(40)
+        close.clicked.connect(self.accept)
+        self.lay.addWidget(close, 0, Qt.AlignRight)
+        self._load_settings()
+        self.refresh()
+
+    # ------------------------------------------------------------ 設定
+    def _load_settings(self):
+        s = self.demo.record_settings() if self.demo else self.record.settings()
+        self.interval.setCurrentIndex(max(0, self.interval.findData(s["interval"])))
+        self.with_speed.setChecked(bool(s.get("speed", True)))
+        self.label_edit.setText(s.get("label", ""))
+        self._update_state()
+
+    def _enabled(self):
+        if self.demo:
+            return self.demo.record_on
+        return self.record.is_enabled()
+
+    def _update_state(self):
+        if self._enabled():
+            nxt = "" if self.demo else self.record.next_run()
+            m = re.search(r"(\d{1,2}:\d\d)", nxt or "")
+            nxt = m.group(1) if m else ""
+            name = self.interval.currentText()
+            self.state.setText(f"<b style='color:#1b7f3b'>● 記録しています</b>（{name}"
+                               + (f"・次は {nxt}" if nxt else "") + "）")
+            self.toggle.setText("記録を止める")
+        else:
+            self.state.setText("<b style='color:#777'>○ 記録していません</b>")
+            self.toggle.setText("記録を始める")
+
+    def _save_label(self):
+        label = self.label_edit.text().strip() or "いまの回線"
+        if self.demo:
+            self.demo.record_label = label
+        else:
+            self.record.save_settings(label=label)
+        QMessageBox.information(self, APP_NAME, f"これからの記録は「{label}」として残します。\n"
+                                "これまでの記録の名前は変わりません。")
+
+    def _toggle(self):
+        key = self.interval.currentData()
+        speed = self.with_speed.isChecked()
+        if self.demo:
+            self.demo.record_on = not self.demo.record_on
+            self._update_state()
+            return
+        self.record.save_settings(speed=speed, label=self.label_edit.text().strip() or "いまの回線")
+        if self._enabled():
+            ok, out = self.record.disable()
+        else:
+            ok, out = self.record.enable(key)
+            if ok:
+                QMessageBox.information(
+                    self, APP_NAME,
+                    f"記録を始めました（{self.interval.currentText()}）。\n\n"
+                    "パソコンがついていてログインしている間、自動で測って記録します。"
+                    "グラフは記録がたまるほど詳しくなります。")
+        if not ok:
+            QMessageBox.warning(self, APP_NAME, "設定できませんでした。\n" + out[-300:])
+        self._update_state()
+
+    def _measure_now(self):
+        if self.demo:
+            QMessageBox.information(self, APP_NAME, "お試しモードなので、実際には測りません。")
+            return
+        self.state.setText("測っています…（10 秒ほど）")
+        speed = self.with_speed.isChecked()
+        label = self.label_edit.text().strip() or "いまの回線"
+
+        def job():
+            rec = self.record.measure(with_speed=speed)
+            self.record.add_record(rec, label, source="manual")
+            return rec
+        run_later(self, job, self._measured)
+
+    def _measured(self, rec):
+        self._update_state()
+        if isinstance(rec, Exception):
+            QMessageBox.warning(self, APP_NAME, f"測れませんでした。\n{rec}")
+            return
+        self.refresh()
+
+    # ------------------------------------------------------------ 表示
+    def _records(self):
+        days = self.period.currentData()
+        if self.demo:
+            return self.demo.record_data(days)
+        return self.record.records(days)
+
+    def refresh(self):
+        while self.body_lay.count():
+            it = self.body_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        recs = self._records()
+        rec = self.record
+        if not recs:
+            self.body_lay.addWidget(_label(
+                "まだ記録がありません。「記録を始める」を押すと、自動で記録がたまっていきます。"
+                "「今すぐ1回測る」で、すぐに1つ記録することもできます。"))
+            self.body_lay.addStretch()
+            return
+        first, last = recs[0]["_t"], recs[-1]["_t"]
+        self.body_lay.addWidget(_label(
+            f"記録 <b>{len(recs)} 回</b>（{first.strftime('%m/%d %H:%M')} 〜 {last.strftime('%m/%d %H:%M')}）"))
+        for line in rec.summary(recs):
+            self.body_lay.addWidget(_label("・" + line))
+        self.body_lay.addWidget(_label("<h3 style='margin-bottom:0'>時間帯ごとの応答の速さ（インターネットまで・平均）</h3>"
+                                       "<small>棒が高いほど遅い時間帯です。</small>"))
+        self.body_lay.addWidget(HourChart(rec.by_hour(recs, "ping"), "ms"))
+        if any(r.get("down") is not None for r in recs):
+            self.body_lay.addWidget(_label("<h3 style='margin-bottom:0'>時間帯ごとの下りの速さ（平均）</h3>"
+                                           "<small>棒が高いほど速い時間帯です。</small>"))
+            self.body_lay.addWidget(HourChart(rec.by_hour(recs, "down"), "Mbps"))
+        days = self.period.currentData() or max(7, (last.date() - first.date()).days + 1)
+        self.body_lay.addWidget(_label("<h3 style='margin-bottom:0'>日ごとの応答の速さ（平均）</h3>"))
+        self.body_lay.addWidget(DayChart(rec.by_day(recs, min(days, 120), "ping", today=last.date()), "ms"))
+        self.body_lay.addStretch()
+
+    def _export_csv(self):
+        recs = self._records()
+        if not recs:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "CSV に書き出す",
+                                              os.path.expanduser("~/つなぎ窓_回線の記録.csv"), "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            self.record.to_csv(path, recs)
+            QMessageBox.information(self, APP_NAME, f"書き出しました。\n{path}")
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"書き出せませんでした。\n{e}")

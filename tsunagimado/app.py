@@ -18,7 +18,7 @@ from . import __version__, detect, offline
 from . import history, netcheck
 from .demo import DemoSession
 from .dialogs import (AdapterGuideDialog, CarryInDialog, ConnectDialog, DropHistoryDialog,
-                      OfflineGuideDialog, ScenarioDialog, SpeedDialog)
+                      OfflineGuideDialog, RecordDialog, ScenarioDialog, SpeedDialog)
 
 AUTOSTART_FILE = os.path.join(os.path.expanduser("~"), ".config", "autostart", "tsunagimado-after-reboot.desktop")
 TAZUNE_QUESTION = os.path.join(os.path.expanduser("~"), ".cache", "tsunagimado", "tazunemado-question.txt")
@@ -490,6 +490,7 @@ class MainWindow(QMainWindow):
         bar2 = QHBoxLayout()
         for text, tip, slot in (
                 ("📶 速さを測る", "インターネットの速さ（下り・上り・応答）を測ります", self.open_speed),
+                ("📈 回線の記録", "応答と速さを自動で記録して、時間帯ごとのグラフで見ます", self.open_record),
                 ("📋 切れた記録", "何日分かの「勝手に切れた」記録をグラフで見ます", self.open_drop_history),
                 ("💬 たずね窓に相談", "診断結果を、たずね窓（AI の相談役）に渡して相談します", self.ask_tazune),
                 ("🛒 USB 子機の選び方", "Ubuntu で動きやすい Wi-Fi・Bluetooth 子機の選び方", self.open_adapter_guide)):
@@ -714,6 +715,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, "インターネットにつながっていないので、速さは測れません。")
             return
         SpeedDialog(self).exec()
+
+    def open_record(self):
+        RecordDialog(self).exec()
 
     def open_drop_history(self):
         DropHistoryDialog(self).exec()

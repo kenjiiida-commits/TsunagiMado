@@ -142,6 +142,40 @@ class DemoSession:
         acts = [{"time": fix_day.replace(hour=20, minute=0).isoformat(), "action": "powersave_off"}]
         return sorted(events, key=lambda e: e["time"]), True, acts
 
+    # ---- 回線の記録（お試し用：ソフトバンクエアー → 光回線に替えた、という流れ）
+    record_on = True
+    record_label = "ソフトバンク光"
+
+    def record_settings(self):
+        return {"label": self.record_label, "speed": True, "interval": "1h"}
+
+    def record_data(self, days=None):
+        import datetime as dt
+        import random
+        rnd = random.Random(7)
+        now = dt.datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
+        total_days = 40
+        recs = []
+        for i in range(total_days * 24, 0, -1):
+            t = now - dt.timedelta(hours=i)
+            fiber = i <= 12 * 24     # 最後の12日は光回線
+            h = t.hour
+            if fiber:
+                ping = 8 + rnd.random() * 4 + (3 if 19 <= h <= 23 else 0)
+                down = 420 + rnd.random() * 180 - (60 if 19 <= h <= 23 else 0)
+                label = "ソフトバンク光"
+            else:
+                busy = 1.0 if 19 <= h <= 23 else 0.5 if h in (12, 18) else 0.0
+                ping = 40 + rnd.random() * 15 + busy * (150 + rnd.random() * 60)
+                down = 62 - busy * 32 + rnd.random() * 8
+                label = "ソフトバンクエアー"
+            recs.append({"time": t.isoformat(), "_t": t, "label": label, "ping": round(ping),
+                         "ping_router": 1, "ping6": None, "down": round(down, 1), "source": "auto"})
+        if days:
+            since = now - dt.timedelta(days=days)
+            recs = [r for r in recs if r["_t"] >= since]
+        return recs
+
     def files(self):
         return [{"filename": n, "size": z, "url": "", "hash_type": "SHA256", "hash": ""}
                 for n, z in self.s["files"]]

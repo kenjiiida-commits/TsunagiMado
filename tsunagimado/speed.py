@@ -79,7 +79,9 @@ def mirror_url():
     return f"{_mirror_base()}/dists/{codename}/Contents-amd64.gz"
 
 
-def _download(url, progress, should_stop):
+def _download(url, progress, should_stop, time_limit=None, byte_limit=None):
+    time_limit = time_limit or TIME_LIMIT
+    byte_limit = byte_limit or DOWN_LIMIT
     req = urllib.request.Request(url, headers=UA)
     total, start = 0, None
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -93,8 +95,8 @@ def _download(url, progress, should_stop):
             total += len(chunk)
             elapsed = time.monotonic() - start
             if elapsed > 0.2:
-                progress("down", total * 8 / elapsed / 1e6, min(elapsed / TIME_LIMIT, total / DOWN_LIMIT))
-            if elapsed >= TIME_LIMIT or total >= DOWN_LIMIT:
+                progress("down", total * 8 / elapsed / 1e6, min(elapsed / time_limit, total / byte_limit))
+            if elapsed >= time_limit or total >= byte_limit:
                 break
     elapsed = max(time.monotonic() - start, 0.001)
     return total * 8 / elapsed / 1e6, total
