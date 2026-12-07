@@ -26,15 +26,36 @@ class Stopped(Exception):
     pass
 
 
-def ping_ms(host="1.1.1.1", count=5):
+def ping_ms(host="1.1.1.1", count=7):
+    """応答の速さ（ミリ秒）。たまたま遅い1回に引っぱられないよう、真ん中の値（中央値）を使う。"""
     try:
         r = subprocess.run(["ping", "-c", str(count), "-i", "0.3", "-W", "2", host],
                            capture_output=True, text=True, timeout=count * 3 + 5,
                            env={**os.environ, "LANG": "C"})
     except (OSError, subprocess.TimeoutExpired):
         return None
-    m = re.search(r"= [\d.]+/([\d.]+)/", r.stdout)
-    return round(float(m.group(1))) if m else None
+    times = sorted(float(t) for t in re.findall(r"time=([\d.]+)", r.stdout))
+    if not times:
+        return None
+    return round(times[len(times) // 2])
+
+
+def gateway():
+    """ルーターの IP アドレス（いちばん優先の道の行き先）。"""
+    best = None
+    try:
+        with open("/proc/net/route") as f:
+            next(f)
+            for line in f:
+                p = line.split()
+                if len(p) > 6 and p[1] == "00000000" and p[2] != "00000000":
+                    metric = int(p[6])
+                    if best is None or metric < best[1]:
+                        gw = int(p[2], 16)
+                        best = (".".join(str((gw >> (8 * i)) & 255) for i in range(4)), metric)
+    except (OSError, ValueError):
+        pass
+    return best[0] if best else None
 
 
 def _mirror_base():
@@ -117,8 +138,12 @@ def _upload(size, progress, should_stop):
 
 def run(progress=lambda kind, mbps, frac: None, should_stop=lambda: False):
     """速さを測る。{"ping","down","up","source","down_bytes","error"}"""
-    result = {"ping": None, "down": None, "up": None, "source": "", "error": None}
+    result = {"ping": None, "ping_router": None, "down": None, "up": None, "source": "",
+              "error": None, "cf_error": None}
     progress("ping", 0, 0)
+    gw = gateway()
+    if gw:
+        result["ping_router"] = ping_ms(gw)
     result["ping"] = ping_ms()
     try:
         try:
@@ -129,6 +154,12 @@ def run(progress=lambda kind, mbps, frac: None, should_stop=lambda: False):
             if isinstance(e, Stopped):
                 raise
             cloudflare_ok = False
+            if isinstance(e, urllib.error.HTTPError):
+                result["cf_error"] = f"HTTP {e.code}"
+            elif isinstance(e, urllib.error.URLError):
+                result["cf_error"] = str(e.reason)[:80]
+            else:
+                result["cf_error"] = str(e)[:80]
             url = mirror_url()
             if not url:
                 raise
@@ -170,3 +201,18 @@ def judge_ping(ms):
     if ms < 80:
         return "ふつうの反応です。"
     return "反応がゆっくりです（ビデオ通話で声が遅れることがあります）。"
+
+
+def ping_cause(router, internet):
+    """ルーターまで・インターネットまでの応答から、遅い原因を見分ける。"""
+    if router is None or internet is None:
+        return ""
+    if router >= 30:
+        return ("<b>ルーターまでの時点で遅れています。</b>原因は家の中（Wi-Fi）の方です。"
+                "Wi-Fi の省電力がオンだと、反応が遅れることがよくあります。"
+                "つなぎ窓の「省電力を切る」を試すか、ルーターに近づいてください。")
+    if internet >= 80:
+        return ("<b>ルーターまでは速いので、家の中（Wi-Fi）は問題ありません。</b>"
+                "遅れているのはルーターから先（回線・プロバイダー）です。"
+                "時間帯を変えて測ってみて、いつも遅いなら回線の会社に相談してください。")
+    return ""

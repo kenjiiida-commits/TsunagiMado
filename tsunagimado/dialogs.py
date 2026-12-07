@@ -599,14 +599,24 @@ class SpeedDialog(QDialog):
         else:
             lines.append("上り（アップロード）：今回は測れませんでした。")
         if r.get("ping") is not None:
-            lines.append(f"<b>応答の速さ：{r['ping']} ms</b>　{sp.judge_ping(r['ping'])}")
+            lines.append(f"<b>応答の速さ（インターネットまで）：{r['ping']} ms</b>　{sp.judge_ping(r['ping'])}")
+        if r.get("ping_router") is not None:
+            lines.append(f"<b>応答の速さ（ルーターまで）：{r['ping_router']} ms</b>"
+                         + ("　ふつうです。" if r["ping_router"] < 30 else "　遅めです。"))
+        cause = sp.ping_cause(r.get("ping_router"), r.get("ping"))
+        if cause:
+            lines.append(cause)
         if r.get("source"):
             lines.append(f"<small>測った相手：{r['source']}。時間帯や混み具合で毎回少し変わります。</small>")
+        if r.get("cf_error"):
+            lines.append(f"<small>Cloudflare の測定サーバーが使えなかったので（{r['cf_error']}）、"
+                         "Ubuntu の配布サーバーで下りだけ測りました。</small>")
         self.result.setText("<br>".join(lines))
         if not self.demo:
             from . import history
             history.add_speed({"down": round(r["down"], 1), "up": round(r["up"], 1) if r.get("up") else None,
-                               "ping": r.get("ping"), "source": r.get("source", "")})
+                               "ping": r.get("ping"), "ping_router": r.get("ping_router"),
+                               "source": r.get("source", ""), "cf_error": r.get("cf_error")})
 
     def _demo_run(self):
         steps = [("ping", 0, 0.05)] * 4 + [("down", v, i / 30) for i, v in
@@ -617,7 +627,8 @@ class SpeedDialog(QDialog):
         def tick():
             if self.stop or state["i"] >= len(steps):
                 timer.stop()
-                self._done({"down": 186.4, "up": 68.2, "ping": 12, "source": "Cloudflare（お試し）"}
+                self._done({"down": 186.4, "up": 68.2, "ping": 12, "ping_router": 3,
+                            "source": "Cloudflare（お試し）"}
                            if not self.stop else {"error": "とちゅうでやめました。", "down": None})
                 return
             self._progress(*steps[state["i"]])
