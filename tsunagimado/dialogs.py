@@ -519,7 +519,7 @@ class SpeedDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(_label(
             "<span style='font-size:15pt; font-weight:bold'>インターネットの速さを測る</span><br>"
-            "10〜20 秒ほどかかります。<b>最大で約 125 MB</b> の通信を使うので、"
+            "10〜20 秒ほどかかります。<b>最大で約 60 MB</b> の通信を使うので、"
             "スマホのテザリング中は通信量に気をつけてください。"))
         self.big = QLabel("—")
         self.big.setAlignment(Qt.AlignCenter)
@@ -596,10 +596,10 @@ class SpeedDialog(QDialog):
         lines = [f"<b>下り（ダウンロード）：{r['down']:.1f} Mbps</b>　{sp.judge(r['down'])}"]
         if r.get("up") is not None:
             lines.append(f"<b>上り（アップロード）：{r['up']:.1f} Mbps</b>")
-        else:
-            lines.append("上り（アップロード）：今回は測れませんでした。")
         if r.get("ping") is not None:
-            lines.append(f"<b>応答の速さ（インターネットまで）：{r['ping']} ms</b>　{sp.judge_ping(r['ping'])}")
+            host = f"（いちばん速かった相手：{r['ping_host']}）" if r.get("ping_host") else ""
+            lines.append(f"<b>応答の速さ（インターネットまで）：{r['ping']} ms</b>　{sp.judge_ping(r['ping'])}"
+                         f"<small>{host}</small>")
         if r.get("ping_router") is not None:
             lines.append(f"<b>応答の速さ（ルーターまで）：{r['ping_router']} ms</b>"
                          + ("　ふつうです。" if r["ping_router"] < 30 else "　遅めです。"))
@@ -607,28 +607,25 @@ class SpeedDialog(QDialog):
         if cause:
             lines.append(cause)
         if r.get("source"):
-            lines.append(f"<small>測った相手：{r['source']}。時間帯や混み具合で毎回少し変わります。</small>")
-        if r.get("cf_error"):
-            lines.append(f"<small>Cloudflare の測定サーバーが使えなかったので（{r['cf_error']}）、"
-                         "Ubuntu の配布サーバーで下りだけ測りました。</small>")
+            lines.append(f"<small>下りを測った相手：{r['source']}。時間帯や混み具合で毎回少し変わります。"
+                         "上り（アップロード）は、無料で使える測定先がないため測っていません。</small>")
         self.result.setText("<br>".join(lines))
         if not self.demo:
             from . import history
             history.add_speed({"down": round(r["down"], 1), "up": round(r["up"], 1) if r.get("up") else None,
                                "ping": r.get("ping"), "ping_router": r.get("ping_router"),
-                               "source": r.get("source", ""), "cf_error": r.get("cf_error")})
+                               "ping_host": r.get("ping_host"), "source": r.get("source", "")})
 
     def _demo_run(self):
         steps = [("ping", 0, 0.05)] * 4 + [("down", v, i / 30) for i, v in
-                                           enumerate([40, 95, 140, 168, 175, 181, 184, 186] + [186] * 22, 1)] \
-            + [("up", v, i / 15) for i, v in enumerate([20, 48, 61, 66, 68] + [68] * 10, 1)]
+                                           enumerate([40, 95, 140, 168, 175, 181, 184, 186] + [186] * 22, 1)]
         state = {"i": 0}
 
         def tick():
             if self.stop or state["i"] >= len(steps):
                 timer.stop()
-                self._done({"down": 186.4, "up": 68.2, "ping": 12, "ping_router": 3,
-                            "source": "Cloudflare（お試し）"}
+                self._done({"down": 186.4, "up": None, "ping": 12, "ping_router": 3, "ping_host": "8.8.8.8",
+                            "source": "Ubuntu の配布サーバー（お試し）"}
                            if not self.stop else {"error": "とちゅうでやめました。", "down": None})
                 return
             self._progress(*steps[state["i"]])

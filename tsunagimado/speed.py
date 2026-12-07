@@ -1,10 +1,10 @@
 """インターネットの速さを測る部分。
 
- - 応答の速さ：ping（1.1.1.1）の平均
- - 下り（ダウンロード）：Cloudflare の速度測定（speed.cloudflare.com/__down）。
-   使えないときは、このパソコンの Ubuntu の配布サーバー（apt のミラー）のファイル一覧（数十 MB）を途中まで取って測る
- - 上り（アップロード）：Cloudflare（speed.cloudflare.com/__up）。使えないときは測らない
-使う通信量の上限：下り 100MB ＋ 上り 25MB
+ - 応答の速さ：ルーターまでと、インターネットまで（いくつかの相手に ping して、いちばん速い値）
+ - 下り（ダウンロード）：このパソコンの Ubuntu の配布サーバー（apt のミラー）のファイル一覧
+   （数十 MB）を途中まで取って測る
+ - 上り（アップロード）：無料で使える測定先がないため測らない
+   （Cloudflare の速度測定は、許可のしるし＝トークンが必要になったため使わない）
 """
 
 import os
@@ -14,10 +14,7 @@ import time
 import urllib.error
 import urllib.request
 
-DOWN_URL = "https://speed.cloudflare.com/__down?bytes={n}"
-UP_URL = "https://speed.cloudflare.com/__up?bytes={n}"
 DOWN_LIMIT = 100_000_000
-UP_LIMIT = 25_000_000
 TIME_LIMIT = 8.0
 UA = {"User-Agent": "tsunagimado (Ubuntu Wi-Fi helper)"}
 
@@ -103,76 +100,43 @@ def _download(url, progress, should_stop):
     return total * 8 / elapsed / 1e6, total
 
 
-class _Body:
-    """少しずつ送る本文（送った量で進み具合を出す）。"""
-
-    def __init__(self, size, progress, should_stop):
-        self.size, self.sent = size, 0
-        self.progress, self.should_stop = progress, should_stop
-        self.start = time.monotonic()
-        self.block = b"\0" * (256 * 1024)
-
-    def __iter__(self):
-        while self.sent < self.size:
-            if self.should_stop():
-                raise Stopped()
-            n = min(len(self.block), self.size - self.sent)
-            self.sent += n
-            elapsed = time.monotonic() - self.start
-            if elapsed > 0.2:
-                self.progress("up", self.sent * 8 / elapsed / 1e6, self.sent / self.size)
-            yield self.block[:n]
+PING_TARGETS = ["1.1.1.1", "8.8.8.8", "9.9.9.9"]
 
 
-def _upload(size, progress, should_stop):
-    body = _Body(size, progress, should_stop)
-    req = urllib.request.Request(UP_URL.format(n=size), data=body, method="POST",
-                                 headers={**UA, "Content-Type": "application/octet-stream",
-                                          "Content-Length": str(size)})
-    start = time.monotonic()
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        resp.read()
-    elapsed = max(time.monotonic() - start, 0.001)
-    return size * 8 / elapsed / 1e6
+def ping_internet():
+    """インターネットまでの応答。いくつかの相手に同時に聞いて、いちばん速い値を使う
+    （相手によっては道が遠回りだったり、返事を後回しにされたりするため）。"""
+    from concurrent.futures import ThreadPoolExecutor
+    targets = list(PING_TARGETS)
+    host = re.sub(r"^https?://([^/]+).*$", r"\1", _mirror_base())
+    if host and host not in targets:
+        targets.append(host)
+    with ThreadPoolExecutor(max_workers=len(targets)) as ex:
+        results = dict(zip(targets, ex.map(ping_ms, targets)))
+    ok = {h: v for h, v in results.items() if v is not None}
+    if not ok:
+        return None, None, results
+    best = min(ok, key=ok.get)
+    return ok[best], best, results
 
 
 def run(progress=lambda kind, mbps, frac: None, should_stop=lambda: False):
-    """速さを測る。{"ping","down","up","source","down_bytes","error"}"""
-    result = {"ping": None, "ping_router": None, "down": None, "up": None, "source": "",
-              "error": None, "cf_error": None}
+    """速さを測る。{"ping","ping_router","ping_host","down","up","source","error"}
+
+    下りは、このパソコンの Ubuntu の配布サーバーのファイル一覧（数十 MB）を途中まで取って測る。
+    上りは、無料で使える測定先がないため測らない（up は None）。
+    """
+    result = {"ping": None, "ping_router": None, "ping_host": None, "down": None, "up": None,
+              "source": "", "error": None}
     progress("ping", 0, 0)
     gw = gateway()
     if gw:
         result["ping_router"] = ping_ms(gw)
-    result["ping"] = ping_ms()
+    result["ping"], result["ping_host"], _ = ping_internet()
     try:
-        try:
-            result["down"], result["down_bytes"] = _download(DOWN_URL.format(n=DOWN_LIMIT), progress, should_stop)
-            result["source"] = "Cloudflare"
-            cloudflare_ok = True
-        except (urllib.error.HTTPError, urllib.error.URLError, OSError) as e:
-            if isinstance(e, Stopped):
-                raise
-            cloudflare_ok = False
-            if isinstance(e, urllib.error.HTTPError):
-                result["cf_error"] = f"HTTP {e.code}"
-            elif isinstance(e, urllib.error.URLError):
-                result["cf_error"] = str(e.reason)[:80]
-            else:
-                result["cf_error"] = str(e)[:80]
-            url = mirror_url()
-            if not url:
-                raise
-            result["down"], result["down_bytes"] = _download(url, progress, should_stop)
-            result["source"] = "Ubuntu の配布サーバー"
-        if cloudflare_ok:
-            # 下りの速さに合わせて、上りで送る量を決める（遅い回線で待たせすぎない）
-            size = int(min(UP_LIMIT, max(2_000_000, (result["down"] or 10) * 1e6 / 8 * 3)))
-            try:
-                result["up"] = _upload(size, progress, should_stop)
-            except (urllib.error.HTTPError, urllib.error.URLError, OSError) as e:
-                if isinstance(e, Stopped):
-                    raise
+        url = mirror_url()
+        result["down"], result["down_bytes"] = _download(url, progress, should_stop)
+        result["source"] = "Ubuntu の配布サーバー（" + re.sub(r"^https?://([^/]+).*$", r"\1", url) + "）"
     except Stopped:
         result["error"] = "とちゅうでやめました。"
     except Exception as e:  # ネットにつながらないなど
@@ -213,6 +177,6 @@ def ping_cause(router, internet):
                 "つなぎ窓の「省電力を切る」を試すか、ルーターに近づいてください。")
     if internet >= 80:
         return ("<b>ルーターまでは速いので、家の中（Wi-Fi）は問題ありません。</b>"
-                "遅れているのはルーターから先（回線・プロバイダー）です。"
+                "いくつかの相手に聞いても遅かったので、ルーターから先（回線・プロバイダー）で遅れているようです。"
                 "時間帯を変えて測ってみて、いつも遅いなら回線の会社に相談してください。")
     return ""
