@@ -5,7 +5,7 @@ import os
 from PySide6.QtCore import QObject, QProcess, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
+    QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from . import offline
@@ -500,3 +500,263 @@ class ConnectDialog(QDialog):
         QMessageBox.information(self, APP_NAME, f"「{n['ssid']}」につながりました！")
         self.accept()
         self.window.start_diagnose()
+
+
+# ====================================================================== 速さを測る
+class SpeedDialog(QDialog):
+    progress_sig = Signal(str, float, float)
+
+    def __init__(self, window):
+        super().__init__(window)
+        from . import speed
+        self.speed = speed
+        self.window = window
+        self.demo = window.demo
+        self.stop = False
+        self.running = False
+        self.setWindowTitle(f"{APP_NAME}：速さを測る")
+        self.resize(560, 470)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label(
+            "<span style='font-size:15pt; font-weight:bold'>インターネットの速さを測る</span><br>"
+            "10〜20 秒ほどかかります。<b>最大で約 125 MB</b> の通信を使うので、"
+            "スマホのテザリング中は通信量に気をつけてください。"))
+        self.big = QLabel("—")
+        self.big.setAlignment(Qt.AlignCenter)
+        self.big.setStyleSheet("font-size: 34pt; font-weight: bold; color: #c34113;")
+        lay.addWidget(self.big)
+        self.what = QLabel("")
+        self.what.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.what)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setTextVisible(False)
+        lay.addWidget(self.bar)
+        self.result = _label("")
+        lay.addWidget(self.result, 1)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.go = _big_button("測る")
+        self.go.clicked.connect(self.start)
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(44)
+        close.clicked.connect(self.close)
+        row.addWidget(self.go)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.progress_sig.connect(self._progress)
+        self._show_last()
+
+    def _show_last(self):
+        from . import history
+        past = history.speeds() if not self.demo else []
+        if past:
+            p = past[-1]
+            t = (history.parse_time(p.get("time")) or None)
+            when = t.strftime("%m月%d日 %H:%M") if t else ""
+            self.result.setText(f"<small>前回（{when}）：下り {p.get('down') or 0:.0f} Mbps"
+                                + (f"、上り {p['up']:.0f} Mbps" if p.get("up") else "")
+                                + (f"、応答 {p['ping']} ms" if p.get("ping") else "") + "</small>")
+
+    def start(self):
+        if self.running:
+            self.stop = True
+            return
+        self.running, self.stop = True, False
+        self.go.setText("やめる")
+        self.big.setText("…")
+        self.result.setText("")
+        if self.demo:
+            self._demo_run()
+            return
+        run_later(self, lambda: self.speed.run(
+            lambda k, m, f: self.progress_sig.emit(k, m, f), lambda: self.stop), self._done)
+
+    def _progress(self, kind, mbps, frac):
+        names = {"ping": "応答の速さを測っています…", "down": "下り（ダウンロード）を測っています…",
+                 "up": "上り（アップロード）を測っています…"}
+        self.what.setText(names.get(kind, ""))
+        if kind != "ping":
+            self.big.setText(f"{mbps:.0f} Mbps")
+        self.bar.setValue(int(min(frac, 1) * 100))
+
+    def _done(self, r):
+        self.running = False
+        self.go.setText("もう一度測る")
+        self.bar.setValue(100)
+        self.what.setText("")
+        if isinstance(r, Exception):
+            r = {"error": str(r), "down": None, "up": None, "ping": None}
+        if r.get("error") and r.get("down") is None:
+            self.big.setText("—")
+            self.result.setText("✖ " + r["error"])
+            return
+        sp = self.speed
+        self.big.setText(f"{r['down']:.0f} Mbps")
+        lines = [f"<b>下り（ダウンロード）：{r['down']:.1f} Mbps</b>　{sp.judge(r['down'])}"]
+        if r.get("up") is not None:
+            lines.append(f"<b>上り（アップロード）：{r['up']:.1f} Mbps</b>")
+        else:
+            lines.append("上り（アップロード）：今回は測れませんでした。")
+        if r.get("ping") is not None:
+            lines.append(f"<b>応答の速さ：{r['ping']} ms</b>　{sp.judge_ping(r['ping'])}")
+        if r.get("source"):
+            lines.append(f"<small>測った相手：{r['source']}。時間帯や混み具合で毎回少し変わります。</small>")
+        self.result.setText("<br>".join(lines))
+        if not self.demo:
+            from . import history
+            history.add_speed({"down": round(r["down"], 1), "up": round(r["up"], 1) if r.get("up") else None,
+                               "ping": r.get("ping"), "source": r.get("source", "")})
+
+    def _demo_run(self):
+        steps = [("ping", 0, 0.05)] * 4 + [("down", v, i / 30) for i, v in
+                                           enumerate([40, 95, 140, 168, 175, 181, 184, 186] + [186] * 22, 1)] \
+            + [("up", v, i / 15) for i, v in enumerate([20, 48, 61, 66, 68] + [68] * 10, 1)]
+        state = {"i": 0}
+
+        def tick():
+            if self.stop or state["i"] >= len(steps):
+                timer.stop()
+                self._done({"down": 186.4, "up": 68.2, "ping": 12, "source": "Cloudflare（お試し）"}
+                           if not self.stop else {"error": "とちゅうでやめました。", "down": None})
+                return
+            self._progress(*steps[state["i"]])
+            state["i"] += 1
+        timer = QTimer(self)
+        timer.timeout.connect(tick)
+        timer.start(250)
+
+    def closeEvent(self, e):
+        self.stop = True
+        super().closeEvent(e)
+
+
+# ====================================================================== 切れた記録
+class DropChart(QWidget):
+    """日ごとの「切れた回数」の棒グラフ（対策した日に印）。"""
+
+    def __init__(self, table, marks):
+        super().__init__()
+        self.table, self.marks = table, marks
+        self.setMinimumHeight(230)
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QColor, QPainter, QPen
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        left, right, top, bottom = 34, 10, 26, 40
+        n = len(self.table)
+        top_val = max([sum(c.values()) for _, c in self.table] + [4])
+        cw = (w - left - right) / max(n, 1)
+        p.setPen(QPen(QColor("#999")))
+        p.drawLine(left, h - bottom, w - right, h - bottom)
+        for v in (0, top_val // 2, top_val):
+            y = h - bottom - (h - top - bottom) * v / top_val
+            p.drawText(0, int(y) - 8, left - 6, 16, Qt.AlignRight | Qt.AlignVCenter, str(v))
+        for i, (day, counts) in enumerate(self.table):
+            x = left + i * cw
+            total = sum(counts.values())
+            bh = (h - top - bottom) * total / top_val
+            if day in self.marks:
+                p.fillRect(int(x), top - 18, int(cw), h - top - bottom + 18, QColor("#e6f4ea"))
+                p.setPen(QPen(QColor("#1b7f3b")))
+                p.drawText(int(x) - 20, top - 22, int(cw) + 40, 18, Qt.AlignCenter, "対策")
+            color = QColor("#b3261e") if total >= 3 else QColor("#e95420") if total else QColor("#ccc")
+            p.fillRect(int(x + cw * 0.18), int(h - bottom - bh), int(cw * 0.64), int(bh), color)
+            if total:
+                p.setPen(QPen(QColor("#333")))
+                p.drawText(int(x), int(h - bottom - bh) - 18, int(cw), 16, Qt.AlignCenter, str(total))
+            p.setPen(QPen(QColor("#555")))
+            p.drawText(int(x) - 4, h - bottom + 4, int(cw) + 8, 16, Qt.AlignCenter, f"{day.day}")
+            if i == 0 or day.day == 1:
+                p.drawText(int(x) - 8, h - bottom + 20, int(cw) + 30, 16, Qt.AlignLeft, f"{day.month}月")
+        p.end()
+
+
+class DropHistoryDialog(QDialog):
+    def __init__(self, window, days=14):
+        super().__init__(window)
+        from . import history
+        from .netcheck import drop_reason_text
+        self.setWindowTitle(f"{APP_NAME}：切れた記録")
+        self.resize(720, 640)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label(
+            f"<span style='font-size:15pt; font-weight:bold'>Wi-Fi・LAN が勝手に切れた記録（{days} 日分）</span><br>"
+            "Ubuntu が残している記録から集めました。自分で切ったときやスリープのときは数えていません。"
+            "緑の「対策」は、つなぎ窓で対策をした日です。対策のあとで棒が低くなっていれば効いています。"))
+        if window.demo:
+            events, readable, acts = window.demo.drop_history(days)
+        else:
+            events, readable = history.drop_events(days)
+            acts = history.actions()
+        marks = {}
+        for a in acts:
+            t = history.parse_time(a.get("time"))
+            if t:
+                marks.setdefault(t.astimezone().date(), []).append(history.ACTION_TEXT.get(a["action"], a["action"]))
+        table = history.per_day(events, days)
+        lay.addWidget(DropChart(table, set(marks)))
+        if not readable:
+            lay.addWidget(_label("⚠ Ubuntu の記録を読めませんでした（記録を読む許可がないユーザーの場合があります）。"))
+        total = len(events)
+        recent = [e for e in events if (table[-1][0] - e["time"].astimezone().date()).days < 7]
+        summary = f"この {days} 日で <b>{total} 回</b>切れています（ここ 7 日は {len(recent)} 回）。"
+        if total == 0 and readable:
+            summary = f"この {days} 日、勝手に切れたことはありませんでした。👍"
+        if readable:
+            lay.addWidget(_label(summary))
+        rows = [(e["time"].astimezone(),
+                 f"{e['time'].astimezone().strftime('%m/%d %H:%M')}　{e['iface']}　{drop_reason_text(e['reason'])}")
+                for e in events[-40:]]
+        for a in acts:
+            t = history.parse_time(a.get("time"))
+            if t:
+                t = t.astimezone()
+                rows.append((t, f"<b style='color:#1b7f3b'>{t.strftime('%m/%d %H:%M')}　🛠 "
+                                f"{history.ACTION_TEXT.get(a['action'], a['action'])}</b>"))
+        lines = [text for _t, text in sorted(rows, key=lambda r: r[0], reverse=True)[:50]]
+        box = _label("<small>" + "<br>".join(lines) + "</small>" if lines else "", selectable=True)
+        box.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        lay.addWidget(_scrolled(box), 1)
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(40)
+        close.clicked.connect(self.accept)
+        lay.addWidget(close, 0, Qt.AlignRight)
+
+
+# ====================================================================== USB 子機の選び方
+class AdapterGuideDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        self.setWindowTitle(f"{APP_NAME}：USB 子機の選び方")
+        self.resize(700, 620)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_scrolled(_label(
+            "<span style='font-size:15pt; font-weight:bold'>Ubuntu で動きやすい USB 子機の選び方</span>"
+            "<p>Wi-Fi の USB 子機は、<b>中に入っている「チップ」</b>で Ubuntu との相性が決まります。"
+            "箱に「Linux 対応」と書いていないことも多いので、チップの型番で選ぶのが確実です。"
+            "チップの型番は、商品名に「Linux」や型番を足してネットで調べると見つかります。</p>"
+            "<h3>◎ 挿すだけで動きやすいチップ</h3><ul>"
+            "<li><b>MediaTek</b>（MT7921AU、MT7612U、MT7610U など）：Linux に昔からドライバーが入っていて、"
+            "とても安定しています。いちばんのおすすめです。</li>"
+            "<li><b>Realtek RTL8821CU / RTL8811CU / RTL8812BU / RTL8822BU</b>：新しめの Ubuntu"
+            "（カーネル 6.2 以降）なら最初から動きます。安くて手に入りやすいチップです。</li>"
+            "<li><b>Realtek RTL8812AU / RTL8821AU</b>：とても新しいカーネルなら最初から動き、"
+            "そうでなくても追加のドライバー（つなぎ窓で入れられます）で動きます。</li></ul>"
+            "<h3>△ 気をつけたいもの</h3><ul>"
+            "<li>とても新しい規格（Wi-Fi 7 など）の子機：Linux の対応が追いついていないことがあります。</li>"
+            "<li>同じ商品名でも「版（v1・v2・v3）」でチップが違うことがあります。型番の後ろの版も確かめてください。</li>"
+            "<li>Windows 用のドライバー CD だけが付いている、とても安い無名の子機。</li></ul>"
+            "<h3>Bluetooth の子機は</h3>"
+            "<p><b>Realtek RTL8761B</b> のチップを使ったもの（TP-Link UB500 など）が、Linux でもよく動きます。"
+            "とても安い「CSR」のドングルは、ニセモノのチップでうまく動かないことがあります。</p>"
+            "<h3>ほかのポイント</h3><ul>"
+            "<li>5GHz に対応したもの（「11ac」「デュアルバンド」）を選ぶと、速くて混みにくくなります。</li>"
+            "<li>パソコンの後ろに挿すと電波が弱くなりやすいので、USB 延長ケーブルで机の上に出すと安定します。</li>"
+            "<li>買ったら、つなぎ窓の「しらべる」でチップの種類と状態を確かめられます。</li></ul>")), 1)
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(40)
+        close.clicked.connect(self.accept)
+        lay.addWidget(close, 0, Qt.AlignRight)

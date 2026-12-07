@@ -174,10 +174,46 @@ def last_failure(iface, log):
     return reason
 
 
+# 自分で切った・スリープなど、「勝手に切れた」とは言えない理由
+IGNORED_REASONS = {"user-requested", "sleeping", "new-activation", "connection-removed", "removed",
+                   "unmanaged", "now-unmanaged", "device-removed", "quitting", "none"}
+DROP_RE = re.compile(r"device \(([^)]+)\): state change: activated -> (?:deactivating|failed|disconnected)"
+                     r"(?: \(reason '([^']+)')?")
+
+REASON_TEXT = {
+    "supplicant-disconnect": "Wi-Fi の認証が切れた",
+    "supplicant-timeout": "つなぎ直しが時間切れになった",
+    "supplicant-failed": "Wi-Fi の仕組みがうまく動かなかった",
+    "ssid-not-found": "Wi-Fi が見つからなくなった",
+    "carrier-changed": "電波・ケーブルが途切れた",
+    "ip-config-unavailable": "IP アドレスがもらえなくなった",
+    "ip-config-expired": "IP アドレスの期限が切れた",
+    "config-failed": "設定がうまくいかなかった",
+    "no-secrets": "パスワードが合わなかった",
+    "dependency-failed": "ほかの接続につられて切れた",
+}
+
+
+def drop_reason_text(reason):
+    return REASON_TEXT.get(reason or "", reason or "理由不明")
+
+
+def is_unexpected_drop(line, iface=None):
+    """勝手に切れた行なら (iface, reason)、そうでなければ None。"""
+    m = DROP_RE.search(line)
+    if not m:
+        return None
+    if iface and m.group(1) != iface:
+        return None
+    reason = m.group(2) or ""
+    if reason in IGNORED_REASONS:
+        return None
+    return m.group(1), reason
+
+
 def drop_count(iface, log):
-    """今回の起動から、つながっていた状態から切れた回数。"""
-    pat = re.compile(rf"device \({re.escape(iface)}\): state change: activated -> (deactivating|failed|disconnected)")
-    return sum(1 for line in log.splitlines() if pat.search(line))
+    """今回の起動から、勝手に切れた回数（自分で切ったときやスリープは数えない）。"""
+    return sum(1 for line in log.splitlines() if is_unexpected_drop(line, iface))
 
 
 def _conf_powersave():
@@ -232,7 +268,19 @@ def signal_of(iface, ssid):
     return None
 
 
-def check(dev, states=None, log=None, default_dev=None):
+def _other_route_text(default_dev, states):
+    """インターネットに使われている、別の道の説明。"""
+    t = (states.get(default_dev) or {}).get("type", "")
+    if t == "wifi":
+        return f"別の Wi-Fi（{default_dev}）"
+    if t == "ethernet":
+        if default_dev.startswith(("usb", "enx")):
+            return f"有線 LAN か USB テザリング（{default_dev}）"
+        return f"有線 LAN（{default_dev}）"
+    return f"別の接続（{default_dev}）"
+
+
+def check(dev, states=None, log=None, default_dev=None, wired=False):
     """1つの Wi-Fi 機器の「つながり具合」を調べて、項目の一覧を返す。
 
     返り値：{"state","ssid","signal","band","items":[{"level","text","action"}],"connection"}
@@ -272,15 +320,34 @@ def check(dev, states=None, log=None, default_dev=None):
         elif fail == "notfound":
             add(NG, "前回つなごうとした Wi-Fi が見つかりませんでした。ルーターの電源や、近くにあるかを確かめてください。",
                 "connect")
+        elif wired:
+            carrier = _read_carrier(iface)
+            if carrier is False:
+                add(NG if not default_dev else INFO,
+                    "<b>LAN ケーブルがつながっていません。</b>ケーブルの両はし（パソコンとルーター）が"
+                    "「カチッ」と奥まで挿さっているか、ルーターの電源が入っているかを確かめてください。"
+                    + (f"（今は{_other_route_text(default_dev, states)}でネットにつながっています）" if default_dev else ""))
+            else:
+                add(NG, "LAN ケーブルはつながっていますが、ネットにつながっていません。「つなぎ直す」を押してください。",
+                    "reconnect")
         elif default_dev and default_dev != iface:
-            add(INFO, "Wi-Fi はどこにもつながっていません。（今は別の方法＝有線 LAN などでネットにつながっています）",
-                "connect")
+            add(INFO, f"Wi-Fi はどこにもつながっていません。（今は{_other_route_text(default_dev, states)}で"
+                      "ネットにつながっています）", "connect")
         else:
             add(NG, "Wi-Fi はまだどこにもつながっていません。「Wi-Fi につなぐ」から選んでつないでください。",
                 "connect")
         return res
 
     # ---- つながっているとき
+    if wired:
+        speed = _read_speed(iface)
+        add(OK, "LAN ケーブルでつながっています" + (f"（つながりの速さ {speed} Mbps）。" if speed else "。"))
+        if speed and 0 < speed < 1000:
+            add(WARN if speed <= 100 else INFO,
+                f"つながりの速さが {speed} Mbps です。ふつうは 1000 Mbps 以上です。"
+                "LAN ケーブルが古い（カテゴリ5 など）か傷んでいる、またはルーターの差し込み口が古い可能性があります。"
+                "カテゴリ 5e 以上のケーブルに替えると速くなることがあります。")
+        return _check_ip_and_beyond(dev, iface, conn, states, log, default_dev, res, add, wired=True)
     net = signal_of(iface, conn) or {}
     res["ssid"] = net.get("ssid") or conn
     res["signal"] = net.get("signal")
@@ -299,6 +366,25 @@ def check(dev, states=None, log=None, default_dev=None):
                    if res["band"] in ("5GHz", "6GHz") else "ルーターに近づくか、間の壁やドアを減らしてください。")
             add(WARN, f"電波の強さ：<b>弱い</b>（{sig}%）。切れたり遅くなったりしやすい状態です。{tip}")
 
+    return _check_ip_and_beyond(dev, iface, conn, states, log, default_dev, res, add, wired=False)
+
+
+def _read_carrier(iface):
+    from .detect import SYS, _read
+    v = _read(f"{SYS}/class/net/{iface}/carrier")
+    return {"1": True, "0": False}.get(v)
+
+
+def _read_speed(iface):
+    from .detect import SYS, _read
+    try:
+        v = int(_read(f"{SYS}/class/net/{iface}/speed", "0"))
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def _check_ip_and_beyond(dev, iface, conn, states, log, default_dev, res, add, wired):
     ip = ip_info(iface)
     if not ip["address"] or ip["address"].startswith("169.254."):
         add(NG, "ルーターから<b>IP アドレス（ネットの住所）がもらえていません</b>。"
@@ -314,8 +400,9 @@ def check(dev, states=None, log=None, default_dev=None):
         add(OK, "ルーターまで届いています。")
 
     if default_dev and default_dev != iface:
-        add(INFO, "インターネットへの通信は、Wi-Fi ではなく別の方法（有線 LAN など）を通っています。"
-                  "そのため、Wi-Fi はルーターまでを確かめました。")
+        what = "LAN ケーブル" if wired else "Wi-Fi"
+        add(INFO, f"インターネットへの通信は、{_other_route_text(default_dev, states)}を通っています。"
+                  f"そのため、こちらの{what}はルーターまでを確かめました。")
     else:
         net_ok = ping("1.1.1.1", 3) or ping("8.8.8.8", 3)
         if net_ok is False:
@@ -333,6 +420,9 @@ def check(dev, states=None, log=None, default_dev=None):
                 add(INFO, f"DNS は、つなぎ窓で変えたもの（{DNS_SERVERS}）を使っています。", "dns_revert")
             elif dns:
                 add(OK, "ホームページの名前も引けています（DNS は正常）。")
+
+    if wired:
+        return res
 
     # ---- 切れやすさ
     drops = drop_count(iface, log)

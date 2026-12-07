@@ -125,6 +125,23 @@ class DemoSession:
             "demo_connected": connected,
         }
 
+    def drop_history(self, days=14):
+        """お試し用の「切れた記録」：省電力を切った日から、切れる回数が減っている。"""
+        import datetime as dt
+        now = dt.datetime.now().astimezone()
+        iface = self.s["iface"]
+        counts = [3, 5, 2, 4, 6, 3, 4, 5, 3, 0, 1, 0, 0, 0][-days:]
+        reasons = ["supplicant-disconnect", "carrier-changed", "ssid-not-found"]
+        events = []
+        for i, c in enumerate(counts):
+            day = now - dt.timedelta(days=len(counts) - 1 - i)
+            for k in range(c):
+                t = day.replace(hour=9 + (k * 3) % 13, minute=(k * 17) % 60, second=0, microsecond=0)
+                events.append({"time": t, "iface": iface, "reason": reasons[(i + k) % 3]})
+        fix_day = now - dt.timedelta(days=len(counts) - 1 - 9)
+        acts = [{"time": fix_day.replace(hour=20, minute=0).isoformat(), "action": "powersave_off"}]
+        return sorted(events, key=lambda e: e["time"]), True, acts
+
     def files(self):
         return [{"filename": n, "size": z, "url": "", "hash_type": "SHA256", "hash": ""}
                 for n, z in self.s["files"]]

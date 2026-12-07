@@ -29,7 +29,7 @@ Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6
 Recommends: network-manager, ubuntu-drivers-common, mokutil, rfkill, iw, iputils-ping, bluez
 Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/TsunagiMado
-Description: Fix Wi-Fi and Bluetooth problems on Ubuntu
+Description: Fix Wi-Fi, wired LAN and Bluetooth problems on Ubuntu
  TsunagiMado (Tsunagi-mado) checks the Wi-Fi chips in your PC and USB
  Wi-Fi adapters, explains why Wi-Fi is not working (missing driver,
  missing firmware, radio turned off), and installs the right driver
@@ -42,7 +42,11 @@ Description: Fix Wi-Fi and Bluetooth problems on Ubuntu
  Once the driver works, it checks the connection step by step (signal
  strength, IP address, router, internet, DNS) and explains what is wrong.
  It can connect to a Wi-Fi network, turn off Wi-Fi power saving to stop
- frequent disconnects, and check Bluetooth adapters too.
+ frequent disconnects, and check Bluetooth adapters and wired LAN too.
+ .
+ It also measures your internet speed, shows a history of unexpected
+ disconnections (so you can see whether a fix worked), and can hand the
+ diagnosis to TazuneMado, a local AI helper.
  .
  Includes a demo mode that replays the whole flow without changing
  anything on your PC.

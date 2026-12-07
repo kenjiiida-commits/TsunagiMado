@@ -234,7 +234,7 @@ OK, NEED_DRIVER, NEED_FIRMWARE, RADIO_OFF, UNKNOWN = (
 
 
 def diagnose():
-    from . import bt, netcheck
+    from . import bt, netcheck, wired
     ifaces = wireless_interfaces()
     devices = pci_wifi_devices(ifaces) + usb_wifi_devices(ifaces)
     rf = rfkill_state()
@@ -278,10 +278,11 @@ def diagnose():
         d["iface_states"] = {n: _iface_state(n) for n in d["interfaces"]}
 
     # ドライバーが動いている Wi-Fi は「つながり具合」も調べる
-    if any(d["status"] == OK for d in devices) and netcheck.nm_available():
+    states, nmlog, default_dev = {}, "", netcheck.default_route_device()
+    if netcheck.nm_available():
         states = netcheck.device_states()
         nmlog = netcheck.nm_log()
-        default_dev = netcheck.default_route_device()
+    if any(d["status"] == OK for d in devices) and netcheck.nm_available():
         for d in devices:
             if d["status"] == OK:
                 try:
@@ -293,6 +294,8 @@ def diagnose():
     return {
         "devices": devices,
         "bluetooth": bt.diagnose(klog),
+        "wired": wired.diagnose(states, nmlog, default_dev),
+        "default_dev": default_dev,
         "rfkill": rf,
         "internet": has_internet_route(),
         "secure_boot": secure_boot_enabled(),
@@ -342,9 +345,32 @@ def report_text(result):
             for it in c["items"]:
                 lines.append(f"  {it['level']}: " + re.sub(r"<[^>]+>", "", it["text"]))
             lines.append("")
+    wr = result.get("wired") or {}
+    if wr.get("devices"):
+        lines.append("有線 LAN")
+        for w in wr["devices"]:
+            lines.append(f"  [{w['bus'].upper()} {w['address']}] {w['name']}  ID {w['vendor']}:{w['device']}"
+                         f" / ドライバー: {w['driver'] or 'なし'} / 窓口: {', '.join(w['interfaces']) or 'なし'}"
+                         + (" / USB テザリング" if w.get("tether") else ""))
+            c = w.get("checks")
+            if c:
+                lines.append(f"    つながり具合: 状態={c.get('state')}")
+                for it in c["items"]:
+                    lines.append(f"    {it['level']}: " + re.sub(r"<[^>]+>", "", it["text"]))
+        lines.append("")
+    working = [d for d in result["devices"] if d["status"] == OK]
+    if len(working) >= 2:
+        lines.append(f"お知らせ: Wi-Fi が {len(working)} つあります（"
+                     + "、".join(d["interfaces"][0] for d in working) + "）。"
+                     f" インターネットに使っている接続: {result.get('default_dev') or '不明'}")
+        lines.append("")
     btr = result.get("bluetooth") or {}
     if btr.get("devices"):
         lines.append(f"Bluetooth（サービス: {btr.get('service')}）")
+        if btr.get("multiple"):
+            d0 = next((b for b in btr["devices"] if b.get("is_default")), None)
+            lines.append(f"  お知らせ: Bluetooth が複数あります。Ubuntu がふだん使うのは "
+                         f"{d0['name'] + '（' + ', '.join(d0['hcis']) + '）' if d0 else 'hci0'} です。")
         for b in btr["devices"]:
             lines += [f"  [{b['bus'].upper()} {b['address']}] {b['name']}  ID {b['vendor']}:{b['device']}",
                       f"    種類: {b['family']} / ドライバー: {b['driver'] or 'なし'} / hci: {', '.join(b['hcis']) or 'なし'}"

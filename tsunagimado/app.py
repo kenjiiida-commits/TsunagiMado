@@ -15,9 +15,14 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, detect, offline
-from . import netcheck
+from . import history, netcheck
 from .demo import DemoSession
-from .dialogs import CarryInDialog, ConnectDialog, OfflineGuideDialog, ScenarioDialog
+from .dialogs import (AdapterGuideDialog, CarryInDialog, ConnectDialog, DropHistoryDialog,
+                      OfflineGuideDialog, ScenarioDialog, SpeedDialog)
+
+AUTOSTART_FILE = os.path.join(os.path.expanduser("~"), ".config", "autostart", "tsunagimado-after-reboot.desktop")
+TAZUNE_QUESTION = os.path.join(os.path.expanduser("~"), ".cache", "tsunagimado", "tazunemado-question.txt")
+TAZUNE_URL = "https://github.com/kenjiiida-commits/TazuneMado/releases"
 
 APP_NAME = "つなぎ窓"
 
@@ -128,6 +133,10 @@ class DeviceCard(QFrame):
         lay.addWidget(detail)
 
         lay.addWidget(self._explain(dev, result))
+        if dev["status"] in (detect.NEED_DRIVER, detect.UNKNOWN) and dev["bus"] == "usb":
+            guide = _button("Ubuntu で動きやすい USB 子機の選び方")
+            guide.clicked.connect(window.open_adapter_guide)
+            lay.addWidget(guide, 0, Qt.AlignLeft)
         if checks.get("items"):
             lay.addWidget(ChecksBox(dev, checks, window))
 
@@ -356,6 +365,45 @@ class BtCard(QFrame):
         lay.addLayout(row)
 
 
+class WiredCard(QFrame):
+    def __init__(self, w, window):
+        super().__init__()
+        checks = w.get("checks") or {}
+        connected = str(checks.get("state", "")).startswith("connected")
+        if w["status"] != detect.OK:
+            fg, bg, status_text = STATUS_LOOK[detect.NEED_DRIVER]
+        elif connected:
+            fg, bg, status_text = STATUS_LOOK[detect.OK]
+            status_text = "✔ つながっています"
+        else:
+            fg, bg, status_text = "#555555", "#f1f1f1", "－ つながっていません"
+        self.setObjectName("card")
+        self.setStyleSheet(f"#card {{ background: {bg}; border: 2px solid {fg}; border-radius: 10px; }}"
+                           " QLabel { background: transparent; }")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 14)
+        if w.get("tether"):
+            kind = "USB テザリング"
+        else:
+            kind = "有線 LAN" if w["bus"] == "pci" else "USB LAN アダプター"
+        title = QLabel(f"<b style='font-size:15pt'>{kind}：{w['name']}</b>")
+        title.setWordWrap(True)
+        lay.addWidget(title)
+        lay.addWidget(QLabel(f"<b style='color:{fg}; font-size:14pt'>{status_text}</b>"))
+        info = [f"ID：{w['vendor']}:{w['device']}", f"今使っているドライバー：{w['driver'] or 'なし'}"]
+        if w["interfaces"]:
+            info.append(f"LAN の窓口：{', '.join(w['interfaces'])}")
+        detail = QLabel("<br>".join(info))
+        detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(detail)
+        if w["status"] != detect.OK and w.get("note"):
+            lb = QLabel(w["note"])
+            lb.setWordWrap(True)
+            lay.addWidget(lb)
+        if checks.get("items"):
+            lay.addWidget(ChecksBox(w, checks, window))
+
+
 class NoticeBox(QFrame):
     """上に出すお知らせ（文と、いくつかのボタン）。"""
 
@@ -388,10 +436,11 @@ class NoticeBox(QFrame):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, demo=None):
-        """demo に DemoSession を渡すとお試しモード。"""
+    def __init__(self, demo=None, after_reboot=False):
+        """demo に DemoSession を渡すとお試しモード。after_reboot は再起動のあとの自動確認。"""
         super().__init__()
         self.demo = demo
+        self.after_reboot = after_reboot
         self.result = None
         self.proc = None
         self.thread = None
@@ -437,6 +486,19 @@ class MainWindow(QMainWindow):
             trial.clicked.connect(self.open_demo)
             bar.addWidget(trial)
         root.addLayout(bar)
+
+        bar2 = QHBoxLayout()
+        for text, tip, slot in (
+                ("📶 速さを測る", "インターネットの速さ（下り・上り・応答）を測ります", self.open_speed),
+                ("📋 切れた記録", "何日分かの「勝手に切れた」記録をグラフで見ます", self.open_drop_history),
+                ("💬 たずね窓に相談", "診断結果を、たずね窓（AI の相談役）に渡して相談します", self.ask_tazune),
+                ("🛒 USB 子機の選び方", "Ubuntu で動きやすい Wi-Fi・Bluetooth 子機の選び方", self.open_adapter_guide)):
+            b = _button(text, height=32)
+            b.setToolTip(tip)
+            b.clicked.connect(slot)
+            bar2.addWidget(b)
+        bar2.addStretch()
+        root.addLayout(bar2)
 
         if demo:
             root.addWidget(NoticeBox(
@@ -484,7 +546,7 @@ class MainWindow(QMainWindow):
         self.check_btn.setText("しらべています…")
         self._clear(self.notices)
         self._clear(self.cards_lay)
-        self.cards_lay.addWidget(QLabel("<span style='font-size:13pt'>🔍 Wi-Fi の機器を調べています。少し待ってください…</span>"))
+        self.cards_lay.addWidget(QLabel("<span style='font-size:13pt'>🔍 Wi-Fi・有線 LAN・Bluetooth を調べています。少し待ってください…</span>"))
         self.cards_lay.addStretch()
         self.thread = QThread()
         self.worker = DiagnoseWorker(self.demo)
@@ -512,6 +574,17 @@ class MainWindow(QMainWindow):
             self.cards_lay.addWidget(QLabel(f"調べる途中でエラーが出ました：{result['error']}"))
             return
 
+        if self.after_reboot:
+            self.after_reboot = False
+            ok = any(d["status"] == detect.OK for d in result["devices"])
+            if ok:
+                self.notices.addWidget(NoticeBox(
+                    "good", "🔄 <b>再起動のあとの確認です。</b>Wi-Fi のドライバーが動き始めました。"
+                            "下の「つながり具合」や「Wi-Fi につなぐ」で、家の Wi-Fi につないでください。"))
+            else:
+                self.notices.addWidget(NoticeBox(
+                    "warn", "🔄 <b>再起動のあとの確認です。</b>まだ Wi-Fi が動いていません。"
+                            "下の案内を見るか、「たずね窓に相談」「診断結果をコピー」で人に相談してください。"))
         if result.get("demo_connected"):
             self.notices.addWidget(NoticeBox(
                 "good", f"<span style='font-size:14pt'><b>🎉 Wi-Fi につながりました！</b></span><br>"
@@ -541,6 +614,22 @@ class MainWindow(QMainWindow):
 
         if result.get("bluetooth") is not None:
             self.cards_lay.addWidget(QLabel("<span style='font-size:15pt; font-weight:bold'>Wi-Fi</span>"))
+        working = [d for d in result["devices"] if d["status"] == detect.OK]
+        if len(working) >= 2:
+            used = [d for d in working
+                    if str((d.get("checks") or {}).get("state", "")).startswith("connected")]
+            kind = lambda d: "内蔵 Wi-Fi" if d["bus"] == "pci" else "USB 子機"
+            if used:
+                now = "、".join(f"{kind(d)}（{d['interfaces'][0]}）" for d in used)
+                rest = [d for d in working if d not in used]
+                text = (f"ℹ <b>Wi-Fi が {len(working)} つあります。</b>今つながっているのは{now}です。"
+                        + ("ほかの Wi-Fi は使われていません。" if rest else ""))
+            else:
+                text = f"ℹ <b>Wi-Fi が {len(working)} つあります。</b>今はどちらも Wi-Fi にはつながっていません。"
+            text += ("<br><small>ふだんは1つで十分です。内蔵 Wi-Fi で電波が強ければ USB 子機は抜いてかまいません。"
+                     "内蔵 Wi-Fi の電波が弱い部屋では、USB 子機を延長ケーブルで机の上や窓ぎわに出して使うと強くなります。"
+                     "2つとも同じ Wi-Fi につないでも、速くはなりません。</small>")
+            self.cards_lay.addWidget(NoticeBox("info", text))
         if not result["devices"]:
             lb = QLabel(
                 "<b style='font-size:14pt'>Wi-Fi の機器が見つかりませんでした。</b><br><br>"
@@ -548,11 +637,21 @@ class MainWindow(QMainWindow):
                 "・このパソコンにはもともと Wi-Fi が付いていない（デスクトップに多い）<br>"
                 "・BIOS（UEFI）の設定で Wi-Fi が無効になっている<br>"
                 "・USB 子機がしっかり挿さっていない、またはつなぎ窓がまだ知らない子機<br><br>"
-                "USB 子機を使っているときは、挿し直してから「もう一度しらべる」を押してください。")
+                "USB 子機を使っているときは、挿し直してから「もう一度しらべる」を押してください。<br>"
+                "Wi-Fi の付いていないパソコンなら、USB 子機を買えば Wi-Fi が使えるようになります。")
             lb.setWordWrap(True)
             self.cards_lay.addWidget(lb)
+            guide = _button("Ubuntu で動きやすい USB 子機の選び方")
+            guide.clicked.connect(self.open_adapter_guide)
+            self.cards_lay.addWidget(guide, 0, Qt.AlignLeft)
         for dev in result["devices"]:
             self.cards_lay.addWidget(DeviceCard(dev, result, self))
+
+        wr = result.get("wired")
+        if wr and wr.get("devices"):
+            self.cards_lay.addWidget(QLabel("<span style='font-size:15pt; font-weight:bold'>有線 LAN</span>"))
+            for w in wr["devices"]:
+                self.cards_lay.addWidget(WiredCard(w, self))
 
         btr = result.get("bluetooth")
         if btr is not None:
@@ -609,6 +708,72 @@ class MainWindow(QMainWindow):
             return
         CarryInDialog(self, pkg).exec()
 
+    # ------------------------------------------------------------ 道具
+    def open_speed(self):
+        if self.result and not self.result.get("internet") and not self.demo:
+            QMessageBox.information(self, APP_NAME, "インターネットにつながっていないので、速さは測れません。")
+            return
+        SpeedDialog(self).exec()
+
+    def open_drop_history(self):
+        DropHistoryDialog(self).exec()
+
+    def open_adapter_guide(self):
+        AdapterGuideDialog(self).exec()
+
+    def ask_tazune(self):
+        """診断結果を、たずね窓（AI の相談役）に渡す。"""
+        if not self.result:
+            return
+        report = detect.report_text(self.result)
+        if self.demo:
+            report = "（お試しモードの結果です）\n" + report
+        question = ("つなぎ窓で Wi-Fi・有線 LAN・Bluetooth を調べた結果です。"
+                    "困っていること：（ここに書いてください）\n\n" + report)
+        QGuiApplication.clipboard().setText(question)
+        exe = shutil.which("tazunemado")
+        if not exe:
+            box = QMessageBox(self)
+            box.setWindowTitle(APP_NAME)
+            box.setText("診断結果をコピーしました。\n\n"
+                        "たずね窓（Ubuntu の困りごとをローカル AI に聞ける窓シリーズのソフト）が、"
+                        "このパソコンに入っていません。入れると、この結果をそのまま相談できます。")
+            get = box.addButton("たずね窓のページを開く", QMessageBox.AcceptRole)
+            box.addButton("閉じる", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is get:
+                from PySide6.QtCore import QUrl
+                from PySide6.QtGui import QDesktopServices
+                QDesktopServices.openUrl(QUrl(TAZUNE_URL))
+            return
+        try:
+            os.makedirs(os.path.dirname(TAZUNE_QUESTION), exist_ok=True)
+            with open(TAZUNE_QUESTION, "w", encoding="utf-8") as f:
+                f.write(question)
+        except OSError:
+            pass
+        # --ask-file はたずね窓が対応していれば、質問を入力欄に入れてくれる（対応前のたずね窓は無視する）
+        QProcess.startDetached(exe, ["--ask-file", TAZUNE_QUESTION])
+        QMessageBox.information(
+            self, APP_NAME,
+            "たずね窓を開きました。診断結果はコピーしてあります。\n\n"
+            "たずね窓の入力欄に Ctrl+V で貼り付け、「困っていること：」のところに"
+            "困っていることを書き足して送ってください。")
+
+    def set_after_reboot_check(self):
+        """次に起動したとき、1回だけつなぎ窓を開いて確かめる（自動起動の設定）。"""
+        if self.demo or not shutil.which("tsunagimado"):
+            return
+        try:
+            os.makedirs(os.path.dirname(AUTOSTART_FILE), exist_ok=True)
+            with open(AUTOSTART_FILE, "w", encoding="utf-8") as f:
+                f.write("[Desktop Entry]\nType=Application\nName=TsunagiMado check after reboot\n"
+                        "Name[ja]=つなぎ窓（再起動のあとの確認）\nExec=tsunagimado --after-reboot\n"
+                        "Icon=tsunagimado\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+                        "X-GNOME-Autostart-Delay=8\n")
+        except OSError:
+            pass
+
     # ------------------------------------------------------------ お試しモード
     def open_demo(self):
         dlg = ScenarioDialog(self)
@@ -651,6 +816,7 @@ class MainWindow(QMainWindow):
             "<div style='font-size:16pt'>🔄 再起動しています…（お試し）</div>"))
         self.cards_lay.addStretch()
         self.demo.rebooted = True
+        self.after_reboot = True
 
         def done():
             self.check_btn.setEnabled(True)
@@ -733,7 +899,7 @@ class MainWindow(QMainWindow):
                 mod = "ipv4.dns '' ipv4.ignore-auto-dns no"
             script = f"nmcli connection modify id {q(conn)} {mod} && nmcli connection up id {q(conn)}"
             self._start("/bin/sh", ["-c", script], "DNS の設定を変えています",
-                        done_msg="DNS の設定を変えました。")
+                        done_msg="DNS の設定を変えました。", record=action)
         elif action == "powersave_off":
             if QMessageBox.question(
                     self, APP_NAME,
@@ -744,11 +910,12 @@ class MainWindow(QMainWindow):
             script = (f"printf '[connection]\\nwifi.powersave = 2\\n' > {q(netcheck.POWERSAVE_FILE)}"
                       " && systemctl restart NetworkManager")
             self._run_root(["/bin/sh", "-c", script], "省電力を切っています",
-                           done_msg="省電力を切りました。しばらく使ってみて、切れなくなったか確かめてください。")
+                           done_msg="省電力を切りました。しばらく使ってみて、「切れた記録」で切れなくなったか確かめてください。",
+                           record=action)
         elif action == "powersave_revert":
             script = f"rm -f {q(netcheck.POWERSAVE_FILE)} && systemctl restart NetworkManager"
             self._run_root(["/bin/sh", "-c", script], "省電力を元に戻しています",
-                           done_msg="省電力の設定を元に戻しました。")
+                           done_msg="省電力の設定を元に戻しました。", record=action)
         elif action == "realtek_fix":
             if QMessageBox.question(
                     self, APP_NAME,
@@ -758,10 +925,10 @@ class MainWindow(QMainWindow):
                 return
             script = f"printf '%s' {q(netcheck.REALTEK_OPTIONS)} > {q(netcheck.REALTEK_FILE)}"
             self._run_root(["/bin/sh", "-c", script], "Realtek 向けの対策を書き込んでいます",
-                           done_msg="書き込みました。パソコンを再起動すると効きます。")
+                           done_msg="書き込みました。パソコンを再起動すると効きます。", record=action)
         elif action == "realtek_revert":
             self._run_root(["rm", "-f", netcheck.REALTEK_FILE], "Realtek 向けの対策を消しています",
-                           done_msg="消しました。パソコンを再起動すると元に戻ります。")
+                           done_msg="消しました。パソコンを再起動すると元に戻ります。", record=action)
 
     def bt_power_on(self):
         if self._busy():
@@ -886,13 +1053,13 @@ class MainWindow(QMainWindow):
         self.log_title.show()
         self.log.show()
 
-    def _run_root(self, cmd, title, after_install=False, done_msg=None):
+    def _run_root(self, cmd, title, after_install=False, done_msg=None, record=None):
         if not shutil.which("pkexec"):
             QMessageBox.warning(self, APP_NAME, "pkexec が見つかりません。「sudo apt install pkexec」で入れてください。")
             return
-        self._start("pkexec", cmd, title, after_install, done_msg)
+        self._start("pkexec", cmd, title, after_install, done_msg, record)
 
-    def _start(self, program, args, title, after_install=False, done_msg=None):
+    def _start(self, program, args, title, after_install=False, done_msg=None, record=None):
         self._show_log()
         self.log.clear()
         self.log.appendPlainText(f"▶ {title}…")
@@ -904,7 +1071,7 @@ class MainWindow(QMainWindow):
         self.proc.setProcessChannelMode(QProcess.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self._read_proc)
         self.proc.finished.connect(lambda code, _s: self._proc_done(code, after_install, done_msg,
-                                                                    program == "pkexec"))
+                                                                    program == "pkexec", record))
         self.proc.start(program, args)
 
     def _read_proc(self):
@@ -912,15 +1079,21 @@ class MainWindow(QMainWindow):
         self.log.appendPlainText(text.rstrip())
         self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
 
-    def _proc_done(self, code, after_install, done_msg=None, root=True):
+    def _proc_done(self, code, after_install, done_msg=None, root=True, record=None):
         self.check_btn.setEnabled(True)
         self.progress.hide()
         if code == 0:
             self.log.appendPlainText("✔ 終わりました。")
+            if record:
+                history.add_action(record)
+            if after_install:
+                history.add_action("install")
+            if after_install or record == "realtek_fix":
+                self.set_after_reboot_check()
             if after_install:
                 QMessageBox.information(self, APP_NAME, "インストールが終わりました。\n\n"
                                         "パソコンを再起動すると Wi-Fi が使えるようになることが多いです。"
-                                        "再起動したら、もう一度つなぎ窓で調べてみてください。")
+                                        "再起動すると、つなぎ窓が1回だけ自動で開いて、Wi-Fi が動いたかを確かめます。")
             elif done_msg:
                 QMessageBox.information(self, APP_NAME, done_msg)
             self.start_diagnose()
@@ -937,12 +1110,18 @@ def main():
         print(f"tsunagimado {__version__}")
         return 0
     demo_key = None
+    after_reboot = "--after-reboot" in sys.argv
+    if after_reboot:
+        try:
+            os.remove(AUTOSTART_FILE)  # 1回だけ
+        except OSError:
+            pass
     for a in sys.argv[1:]:
         if a == "--demo":
             demo_key = "ask"
         elif a.startswith("--demo="):
             demo_key = a.split("=", 1)[1]
-    app = QApplication([a for a in sys.argv if not a.startswith("--demo")])
+    app = QApplication([a for a in sys.argv if not a.startswith("--demo") and a != "--after-reboot"])
     app.setApplicationName("tsunagimado")
     app.setDesktopFileName("tsunagimado")
     app.setWindowIcon(QIcon.fromTheme("tsunagimado", QIcon(
@@ -956,6 +1135,6 @@ def main():
     if demo_key and demo_key not in SCENARIOS:
         print("--demo= には pci か usb を指定してください", file=sys.stderr)
         return 2
-    w = MainWindow(demo=DemoSession(demo_key) if demo_key else None)
+    w = MainWindow(demo=DemoSession(demo_key) if demo_key else None, after_reboot=after_reboot)
     w.show()
     return app.exec()
