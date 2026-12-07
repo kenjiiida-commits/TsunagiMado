@@ -23,10 +23,10 @@ class Stopped(Exception):
     pass
 
 
-def ping_ms(host="1.1.1.1", count=7):
+def ping_ms(host="1.1.1.1", count=7, v6=False):
     """応答の速さ（ミリ秒）。たまたま遅い1回に引っぱられないよう、真ん中の値（中央値）を使う。"""
     try:
-        r = subprocess.run(["ping", "-c", str(count), "-i", "0.3", "-W", "2", host],
+        r = subprocess.run(["ping", "-6" if v6 else "-4", "-c", str(count), "-i", "0.3", "-W", "2", host],
                            capture_output=True, text=True, timeout=count * 3 + 5,
                            env={**os.environ, "LANG": "C"})
     except (OSError, subprocess.TimeoutExpired):
@@ -101,6 +101,30 @@ def _download(url, progress, should_stop):
 
 
 PING_TARGETS = ["1.1.1.1", "8.8.8.8", "9.9.9.9"]
+PING6_TARGETS = ["2606:4700:4700::1111", "2001:4860:4860::8888", "2620:fe::fe"]
+
+
+def has_ipv6_route():
+    """IPv6 でインターネットへ出る道があるか。"""
+    try:
+        r = subprocess.run(["ip", "-6", "route", "show", "default"], capture_output=True, text=True, timeout=5)
+        return bool(r.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def ping_internet6():
+    """IPv6 でのインターネットまでの応答（いちばん速い値）。IPv6 が使えなければ (None, None)。"""
+    from concurrent.futures import ThreadPoolExecutor
+    if not has_ipv6_route():
+        return None, None
+    with ThreadPoolExecutor(max_workers=len(PING6_TARGETS)) as ex:
+        results = dict(zip(PING6_TARGETS, ex.map(lambda h: ping_ms(h, v6=True), PING6_TARGETS)))
+    ok = {h: v for h, v in results.items() if v is not None}
+    if not ok:
+        return None, None
+    best = min(ok, key=ok.get)
+    return ok[best], best
 
 
 def ping_internet():
@@ -126,13 +150,15 @@ def run(progress=lambda kind, mbps, frac: None, should_stop=lambda: False):
     下りは、このパソコンの Ubuntu の配布サーバーのファイル一覧（数十 MB）を途中まで取って測る。
     上りは、無料で使える測定先がないため測らない（up は None）。
     """
-    result = {"ping": None, "ping_router": None, "ping_host": None, "down": None, "up": None,
-              "source": "", "error": None}
+    result = {"ping": None, "ping_router": None, "ping_host": None, "ping6": None, "ping6_host": None,
+              "ipv6": False, "down": None, "up": None, "source": "", "error": None}
     progress("ping", 0, 0)
     gw = gateway()
     if gw:
         result["ping_router"] = ping_ms(gw)
     result["ping"], result["ping_host"], _ = ping_internet()
+    result["ipv6"] = has_ipv6_route()
+    result["ping6"], result["ping6_host"] = ping_internet6()
     try:
         url = mirror_url()
         result["down"], result["down_bytes"] = _download(url, progress, should_stop)
@@ -167,14 +193,26 @@ def judge_ping(ms):
     return "反応がゆっくりです（ビデオ通話で声が遅れることがあります）。"
 
 
-def ping_cause(router, internet):
-    """ルーターまで・インターネットまでの応答から、遅い原因を見分ける。"""
+def ping_cause(router, internet, internet6=None, ipv6=None):
+    """ルーターまで・インターネットまで（IPv4 / IPv6）の応答から、遅い原因を見分ける。"""
     if router is None or internet is None:
         return ""
     if router >= 30:
         return ("<b>ルーターまでの時点で遅れています。</b>原因は家の中（Wi-Fi）の方です。"
                 "Wi-Fi の省電力がオンだと、反応が遅れることがよくあります。"
                 "つなぎ窓の「省電力を切る」を試すか、ルーターに近づいてください。")
+    if internet >= 80 and internet6 is not None and internet6 < 50:
+        return ("<b>IPv6 は速いのに、IPv4 だけが遅れています。</b>"
+                "家の中（Wi-Fi）や回線そのものではなく、プロバイダーへの古いつなぎ方（PPPoE）が"
+                "混んでいる、という日本でよくある状態です。特に夜に遅くなります。"
+                "プロバイダーの「IPv6（IPoE）」「v6プラス」などのサービスと、それに対応したルーターを使うと、"
+                "IPv4 の通信も混みにくくなります。契約しているプロバイダーのページで確かめてください。")
+    if internet >= 80 and ipv6 is False:
+        return ("<b>ルーターまでは速いので、家の中（Wi-Fi）は問題ありません。</b>"
+                "いくつかの相手に聞いても遅かったので、ルーターから先で遅れているようです。"
+                "このパソコンは IPv6 でつながっていません。夜だけ遅いなら、プロバイダーへの古いつなぎ方（PPPoE）の"
+                "混雑かもしれません。プロバイダーが「IPv6（IPoE）」「v6プラス」などに対応しているか確かめてみてください。"
+                "朝や昼にも測って比べると、混雑かどうか分かります。")
     if internet >= 80:
         return ("<b>ルーターまでは速いので、家の中（Wi-Fi）は問題ありません。</b>"
                 "いくつかの相手に聞いても遅かったので、ルーターから先（回線・プロバイダー）で遅れているようです。"

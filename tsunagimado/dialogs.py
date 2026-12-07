@@ -598,12 +598,17 @@ class SpeedDialog(QDialog):
             lines.append(f"<b>上り（アップロード）：{r['up']:.1f} Mbps</b>")
         if r.get("ping") is not None:
             host = f"（いちばん速かった相手：{r['ping_host']}）" if r.get("ping_host") else ""
-            lines.append(f"<b>応答の速さ（インターネットまで）：{r['ping']} ms</b>　{sp.judge_ping(r['ping'])}"
+            lines.append(f"<b>応答の速さ（IPv4 でインターネットまで）：{r['ping']} ms</b>　{sp.judge_ping(r['ping'])}"
                          f"<small>{host}</small>")
+        if r.get("ping6") is not None:
+            lines.append(f"<b>応答の速さ（IPv6 でインターネットまで）：{r['ping6']} ms</b>　{sp.judge_ping(r['ping6'])}"
+                         f"<small>（相手：{r['ping6_host']}）</small>")
+        elif r.get("ipv6") is False:
+            lines.append("応答の速さ（IPv6）：このパソコンは IPv6 でインターネットにつながっていません。")
         if r.get("ping_router") is not None:
             lines.append(f"<b>応答の速さ（ルーターまで）：{r['ping_router']} ms</b>"
                          + ("　ふつうです。" if r["ping_router"] < 30 else "　遅めです。"))
-        cause = sp.ping_cause(r.get("ping_router"), r.get("ping"))
+        cause = sp.ping_cause(r.get("ping_router"), r.get("ping"), r.get("ping6"), r.get("ipv6"))
         if cause:
             lines.append(cause)
         if r.get("source"):
@@ -614,7 +619,8 @@ class SpeedDialog(QDialog):
             from . import history
             history.add_speed({"down": round(r["down"], 1), "up": round(r["up"], 1) if r.get("up") else None,
                                "ping": r.get("ping"), "ping_router": r.get("ping_router"),
-                               "ping_host": r.get("ping_host"), "source": r.get("source", "")})
+                               "ping_host": r.get("ping_host"), "ping6": r.get("ping6"),
+                               "source": r.get("source", "")})
 
     def _demo_run(self):
         steps = [("ping", 0, 0.05)] * 4 + [("down", v, i / 30) for i, v in
@@ -625,6 +631,7 @@ class SpeedDialog(QDialog):
             if self.stop or state["i"] >= len(steps):
                 timer.stop()
                 self._done({"down": 186.4, "up": None, "ping": 12, "ping_router": 3, "ping_host": "8.8.8.8",
+                            "ping6": 10, "ping6_host": "2001:4860:4860::8888", "ipv6": True,
                             "source": "Ubuntu の配布サーバー（お試し）"}
                            if not self.stop else {"error": "とちゅうでやめました。", "down": None})
                 return
