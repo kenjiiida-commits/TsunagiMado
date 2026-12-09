@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {"label": "いまの回線", "speed": True, "interval": "1h"}
 SPEED_BYTES = 10_000_000   # 1回の速さの測定で使う最大の通信量
 SPEED_SECONDS = 4.0
 KEEP_DAYS = 400
+SLOW_MBPS = 5.0     # これより遅いときは、別の相手で測り直す
 
 
 # ------------------------------------------------------------------ 設定
@@ -119,14 +120,29 @@ def measure(with_speed=True):
     rec["ping6"], _ = speed.ping_internet6()
     rec["down"] = None
     if with_speed and rec["ping"] is not None:
-        try:
-            mbps, _bytes = speed._download(speed.mirror_url(), lambda *a: None, lambda: False,
-                                           time_limit=SPEED_SECONDS, byte_limit=SPEED_BYTES)
-            rec["down"] = round(mbps, 1)
-        except Exception:
-            pass
+        first = _down(speed, speed.mirror_url())
+        rec["down"] = first
+        if first is not None and first < SLOW_MBPS:
+            # 極端に遅いときは、別の相手でもう一度測って、回線のせいか相手のせいかを見分ける
+            alt = _down(speed, speed.alternate_mirror_url())
+            rec["down_first"] = first
+            rec["down_alt"] = alt
+            if alt is not None and alt >= max(3 * first, SLOW_MBPS):
+                rec["down"] = alt
+                rec["slow"] = "server"   # 相手のサーバーが遅かった
+            else:
+                rec["slow"] = "line"     # どちらも遅い＝回線が遅かった
     rec["online"] = rec["ping"] is not None or rec["ping6"] is not None
     return rec
+
+
+def _down(speed, url):
+    try:
+        mbps, _bytes = speed._download(url, lambda *a: None, lambda: False,
+                                       time_limit=SPEED_SECONDS, byte_limit=SPEED_BYTES)
+        return round(mbps, 1)
+    except Exception:
+        return None
 
 
 def add_record(rec, label=None, source="auto"):
@@ -227,6 +243,15 @@ def summary(recs):
             text += f"下りの速さは平均 {sum(downs) / len(downs):.0f} Mbps。"
         if worst[1] >= 2.5 * max(best[1], 1) and worst[1] >= 80:
             text += "時間帯によって大きく遅くなっています。混み合う時間帯がある回線のようです。"
+        mine = [r for r in recs if r.get("label") == label]
+        line_slow = [r for r in mine if r.get("slow") == "line"]
+        server_slow = [r for r in mine if r.get("slow") == "server"]
+        if line_slow or server_slow:
+            text += (f"下りが極端に遅かったのは {len(line_slow) + len(server_slow)} 回"
+                     f"（回線が遅かった {len(line_slow)} 回、測る相手のサーバーが遅かった {len(server_slow)} 回）。")
+            if line_slow:
+                hours = sorted({r['_t'].hour for r in line_slow})
+                text += "回線が遅かった時間帯：" + "、".join(f"{h}時台" for h in hours) + "。"
         lines.append(text)
     labels = list(hours)
     if len(labels) >= 2:
@@ -246,8 +271,10 @@ def to_csv(path, recs):
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["日時", "回線の名前", "接続", "ルーターまで(ms)", "インターネットまで IPv4(ms)",
-                    "インターネットまで IPv6(ms)", "下り(Mbps)", "記録のしかた"])
+                    "インターネットまで IPv6(ms)", "下り(Mbps)", "記録のしかた", "下り・いつもの相手(Mbps)", "下り・別の相手(Mbps)", "メモ"])
         for r in recs:
             w.writerow([r["_t"].strftime("%Y-%m-%d %H:%M"), r.get("label", ""),
                         r.get("conn") or r.get("iface", ""), r.get("ping_router"), r.get("ping"),
-                        r.get("ping6"), r.get("down"), "自動" if r.get("source") == "auto" else "手動"])
+                        r.get("ping6"), r.get("down"), "自動" if r.get("source") == "auto" else "手動",
+                        r.get("down_first", ""), r.get("down_alt", ""),
+                        {"line": "回線が遅かった", "server": "測る相手のサーバーが遅かった"}.get(r.get("slow"), "")])

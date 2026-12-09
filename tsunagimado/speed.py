@@ -79,27 +79,55 @@ def mirror_url():
     return f"{_mirror_base()}/dists/{codename}/Contents-amd64.gz"
 
 
+WARMUP = 0.4   # 測り始めの立ち上がり（だんだん速くなる部分）として計算から外す秒数
+
+
 def _download(url, progress, should_stop, time_limit=None, byte_limit=None):
+    """下りの速さ（Mbps）と受け取ったバイト数。
+
+    ダウンロードは、始めの一瞬はゆっくりで、だんだん速くなる。短く測るときにその部分まで
+    平均すると低く出てしまうので、最初の WARMUP 秒を除いた「安定してからの速さ」を返す。
+    """
     time_limit = time_limit or TIME_LIMIT
     byte_limit = byte_limit or DOWN_LIMIT
     req = urllib.request.Request(url, headers=UA)
     total, start = 0, None
+    warm = None   # (時刻, その時点までのバイト数)
     with urllib.request.urlopen(req, timeout=15) as resp:
         start = time.monotonic()
         while True:
             if should_stop():
                 raise Stopped()
-            chunk = resp.read(256 * 1024)
+            chunk = resp.read(128 * 1024)
             if not chunk:
                 break
             total += len(chunk)
             elapsed = time.monotonic() - start
+            if warm is None and elapsed >= WARMUP:
+                warm = (elapsed, total)
             if elapsed > 0.2:
-                progress("down", total * 8 / elapsed / 1e6, min(elapsed / time_limit, total / byte_limit))
+                progress("down", _rate(total, elapsed, warm), min(elapsed / time_limit, total / byte_limit))
             if elapsed >= time_limit or total >= byte_limit:
                 break
     elapsed = max(time.monotonic() - start, 0.001)
-    return total * 8 / elapsed / 1e6, total
+    return _rate(total, elapsed, warm), total
+
+
+def _rate(total, elapsed, warm):
+    if warm and elapsed - warm[0] >= 0.25 and total > warm[1]:
+        return (total - warm[1]) * 8 / (elapsed - warm[0]) / 1e6
+    return total * 8 / max(elapsed, 0.001) / 1e6
+
+
+def alternate_mirror_url():
+    """いつもの配布サーバーと別の相手（比べるため）。"""
+    from .offline import os_release
+    codename = os_release().get("VERSION_CODENAME") or "noble"
+    base = _mirror_base()
+    alt = "http://archive.ubuntu.com/ubuntu"
+    if base.rstrip("/") == alt:
+        alt = "http://jp.archive.ubuntu.com/ubuntu"
+    return f"{alt}/dists/{codename}/Contents-amd64.gz"
 
 
 PING_TARGETS = ["1.1.1.1", "8.8.8.8", "9.9.9.9"]
