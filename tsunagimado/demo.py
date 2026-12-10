@@ -176,6 +176,32 @@ class DemoSession:
             recs = [r for r in recs if r["_t"] >= since]
         return recs
 
+    # ---- 見張り（お試し用）
+    watch_on = True
+
+    def outages(self):
+        import datetime as dt
+        now = dt.datetime.now().astimezone().replace(second=0, microsecond=0)
+        out = []
+        for days, hour, minute, mins, cause in ((26, 21, 14, 38, "line"), (19, 3, 2, 6, "line"),
+                                                (11, 22, 40, 4, "home"), (2, 9, 30, 12, "line")):
+            s = (now - dt.timedelta(days=days)).replace(hour=hour, minute=minute)
+            out.append({"start": s.isoformat(), "end": (s + dt.timedelta(minutes=mins)).isoformat(),
+                        "minutes": mins, "cause": cause, "_s": s, "_e": s + dt.timedelta(minutes=mins)})
+        return out
+
+    # ---- 光回線の開通チェック（お試し用）
+    def fiber_result(self):
+        return {"speed": None, "items": [
+            {"level": "ok", "text": "LAN ケーブルでつながっています（つながりの速さ 1000 Mbps）。"},
+            {"level": "ok", "text": "下りの速さ：<b>538 Mbps</b>。光回線として十分な速さです。"},
+            {"level": "ok", "text": "ルーターまでの応答：1 ms"},
+            {"level": "ok", "text": "インターネットまでの応答：<b>9 ms</b>。光回線らしい、とても速い反応です。"},
+            {"level": "warn", "text": "<b>IPv6 が使えていません。</b>光回線の多くは、IPv6 の新しいつなぎ方（IPoE）を使うと"
+                                      "夜でも混みにくくなります。契約しているプロバイダーの IPv6 のサービス（「IPv6 高速ハイブリッド」"
+                                      "「v6プラス」などの名前）と、それに対応したルーターの設定が働いているか、プロバイダーの案内で確かめてください。"},
+            {"level": "ok", "text": "ホームページの名前も引けています（DNS は正常）。"}]}
+
     def files(self):
         return [{"filename": n, "size": z, "url": "", "hash_type": "SHA256", "hash": ""}
                 for n, z in self.s["files"]]

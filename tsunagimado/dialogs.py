@@ -1,6 +1,7 @@
 """つなぎ窓の小窓（ダイアログ）たち。"""
 
 import os
+import shutil
 import re
 
 from PySide6.QtCore import QObject, QProcess, Qt, QThread, QTimer, Signal
@@ -8,6 +9,8 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
+
+from PySide6.QtGui import QGuiApplication
 
 from . import offline
 from .demo import SCENARIOS
@@ -1103,3 +1106,352 @@ class RecordDialog(QDialog):
             QMessageBox.information(self, APP_NAME, f"書き出しました。\n{path}")
         except OSError as e:
             QMessageBox.warning(self, APP_NAME, f"書き出せませんでした。\n{e}")
+
+
+# ====================================================================== 見張り
+class WatchDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        from . import watch
+        self.watch = watch
+        self.demo = window.demo
+        self.setWindowTitle(f"{APP_NAME}：見張り")
+        self.resize(760, 680)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label(
+            "<span style='font-size:15pt; font-weight:bold'>🔔 見張り（止まったら知らせる）</span><br>"
+            "数分ごとにインターネットに届くかを軽く確かめます（通信量はほぼありません）。"
+            f"{watch.FAILS_TO_ALERT} 回続けて届かなかったら、画面の右上に通知を出します。"
+            "戻ったら「何分止まっていたか」を知らせて、下の「止まった記録」に残します。"
+            "つなぎ窓を閉じていても、パソコンがついている間は見張りが続きます。"))
+        box = QFrame()
+        box.setObjectName("setbox")
+        box.setStyleSheet("#setbox { background:#f6f6f6; border:1px solid #ddd; border-radius:8px; }"
+                          " QLabel { background: transparent; }")
+        bl = QVBoxLayout(box)
+        self.state = _label("")
+        bl.addWidget(self.state)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("確かめる間隔："))
+        self.interval = QComboBox()
+        for key, (name, _v) in watch.INTERVALS.items():
+            self.interval.addItem(name, key)
+        s = {"interval": "2min"} if self.demo else watch.settings()
+        self.interval.setCurrentIndex(max(0, self.interval.findData(s["interval"])))
+        row.addWidget(self.interval)
+        row.addStretch()
+        bl.addLayout(row)
+        row2 = QHBoxLayout()
+        self.toggle = _big_button("見張りを始める")
+        self.toggle.clicked.connect(self._toggle)
+        test = QPushButton("通知を試す")
+        test.setMinimumHeight(44)
+        test.clicked.connect(self._test)
+        row2.addWidget(self.toggle)
+        row2.addWidget(test)
+        row2.addStretch()
+        bl.addLayout(row2)
+        lay.addWidget(box)
+        lay.addWidget(_label("<h3 style='margin-bottom:0'>止まった記録</h3>"))
+        self.summary = _label("")
+        lay.addWidget(self.summary)
+        self.listw = QListWidget()
+        lay.addWidget(self.listw, 1)
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(40)
+        close.clicked.connect(self.accept)
+        lay.addWidget(close, 0, Qt.AlignRight)
+        self._refresh()
+
+    def _on(self):
+        return self.demo.watch_on if self.demo else self.watch.is_enabled()
+
+    def _refresh(self):
+        if self._on():
+            cur = {} if self.demo else self.watch.current_state()
+            now = "（いまは止まっています）" if cur.get("state") == "down" else "（いまはつながっています）"
+            self.state.setText(f"<b style='color:#1b7f3b'>● 見張っています</b>　{self.interval.currentText()}{now}")
+            self.toggle.setText("見張りを止める")
+        else:
+            self.state.setText("<b style='color:#777'>○ 見張っていません</b>")
+            self.toggle.setText("見張りを始める")
+        outs = self.demo.outages() if self.demo else self.watch.outages()
+        self.listw.clear()
+        if not outs:
+            self.summary.setText("まだ止まったことはありません。")
+            return
+        import datetime as dt
+        month_ago = dt.datetime.now().astimezone() - dt.timedelta(days=30)
+        recent = [o for o in outs if o["_s"] >= month_ago]
+        self.summary.setText(f"この30日で <b>{len(recent)} 回</b>、合計 <b>{sum(o['minutes'] for o in recent)} 分</b>止まりました。"
+                             f"（全部で {len(outs)} 回）")
+        cause = {"line": "回線側", "home": "家の中", "nolink": "つながっていない"}
+        for o in reversed(outs):
+            self.listw.addItem(f"{o['_s'].strftime('%m/%d %H:%M')} 〜 {o['_e'].strftime('%H:%M')}　"
+                               f"{o['minutes']} 分　（原因：{cause.get(o.get('cause'), '不明')}）")
+
+    def _toggle(self):
+        if self.demo:
+            self.demo.watch_on = not self.demo.watch_on
+            self._refresh()
+            return
+        if self._on():
+            ok, out = self.watch.disable()
+        else:
+            ok, out = self.watch.enable(self.interval.currentData())
+            if ok:
+                QMessageBox.information(self, APP_NAME, "見張りを始めました。\n\nインターネットが止まると、"
+                                        "画面の右上に通知が出ます。「通知を試す」で、通知の見え方を確かめられます。")
+        if not ok:
+            QMessageBox.warning(self, APP_NAME, "設定できませんでした。\n" + out[-300:])
+        self._refresh()
+
+    def _test(self):
+        if self.demo:
+            QMessageBox.information(self, APP_NAME, "（お試し）本物では、画面の右上に\n"
+                                    "「インターネットが止まっています」と通知が出ます。")
+            return
+        if not shutil.which("notify-send"):
+            QMessageBox.warning(self, APP_NAME, "通知を出す仕組み（notify-send）が入っていません。\n"
+                                "端末で「sudo apt install libnotify-bin」を実行してください。")
+            return
+        QProcess.startDetached("notify-send", ["-a", "つなぎ窓", "-i", "tsunagimado",
+                                               "つなぎ窓：通知のテスト", "止まったときは、このように知らせます。"])
+
+
+# ====================================================================== Wi-Fi の QR コード
+class QRView(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.matrix = None
+        self.setMinimumSize(300, 300)
+
+    def set_matrix(self, m):
+        self.matrix = m
+        self.update()
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QColor, QPainter
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("white"))
+        if self.matrix:
+            n = len(self.matrix)
+            size = min(self.width(), self.height())
+            cell = size // n
+            ox = (self.width() - cell * n) // 2
+            oy = (self.height() - cell * n) // 2
+            for y, row in enumerate(self.matrix):
+                for x, v in enumerate(row):
+                    if v:
+                        p.fillRect(ox + x * cell, oy + y * cell, cell, cell, QColor("black"))
+        p.end()
+
+    def image(self, size=600):
+        from PySide6.QtGui import QColor, QImage, QPainter
+        img = QImage(size, size, QImage.Format_RGB32)
+        img.fill(QColor("white"))
+        if self.matrix:
+            n = len(self.matrix)
+            cell = size // n
+            off = (size - cell * n) // 2
+            p = QPainter(img)
+            for y, row in enumerate(self.matrix):
+                for x, v in enumerate(row):
+                    if v:
+                        p.fillRect(off + x * cell, off + y * cell, cell, cell, QColor("black"))
+            p.end()
+        return img
+
+
+class QRDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        from . import extras
+        self.extras = extras
+        self.demo = window.demo
+        self.setWindowTitle(f"{APP_NAME}：Wi-Fi の QR コード")
+        self.resize(560, 760)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label(
+            "<span style='font-size:15pt; font-weight:bold'>📱 Wi-Fi の QR コード</span><br>"
+            "スマホのカメラでこの QR コードを読むと、パスワードを打たずに Wi-Fi につながります。"
+            "家族やお客さんのスマホをつなぐときに便利です。"))
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Wi-Fi："))
+        self.combo = QComboBox()
+        self.combo.setMinimumWidth(260)
+        row.addWidget(self.combo, 1)
+        lay.addLayout(row)
+        prow = QHBoxLayout()
+        prow.addWidget(QLabel("パスワード："))
+        self.pw = QLineEdit()
+        self.pw.setEchoMode(QLineEdit.Password)
+        self.pw.setPlaceholderText("読めなかったときは、ここに入れてください")
+        self.pw.textChanged.connect(self._draw)
+        prow.addWidget(self.pw, 1)
+        show = QCheckBox("表示")
+        show.toggled.connect(lambda on: self.pw.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        prow.addWidget(show)
+        lay.addLayout(prow)
+        self.note = _label("")
+        lay.addWidget(self.note)
+        self.view = QRView()
+        lay.addWidget(self.view, 1)
+        self.ssid_label = QLabel("")
+        self.ssid_label.setAlignment(Qt.AlignCenter)
+        self.ssid_label.setStyleSheet("font-size: 15pt; font-weight: bold;")
+        lay.addWidget(self.ssid_label)
+        brow = QHBoxLayout()
+        save = QPushButton("画像として保存")
+        save.setMinimumHeight(40)
+        save.clicked.connect(self._save)
+        brow.addWidget(save)
+        brow.addStretch()
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(40)
+        close.clicked.connect(self.accept)
+        brow.addWidget(close)
+        lay.addLayout(brow)
+        self.ssid = ""
+        if self.demo:
+            names, active = ["Home-WiFi-5G", "Home-WiFi-2G"], {"Home-WiFi-5G"}
+        else:
+            names, active = extras.saved_wifi()
+        for n in names:
+            self.combo.addItem(n + ("（使用中）" if n in active else ""), n)
+        self.combo.currentIndexChanged.connect(self._load)
+        if not names:
+            self.note.setText("保存してある Wi-Fi が見つかりませんでした。一度つないだことのある Wi-Fi が、ここに出ます。")
+        else:
+            self._load()
+
+    def _load(self):
+        name = self.combo.currentData()
+        if not name:
+            return
+        if self.demo:
+            ssid, psk = name, "demo-password-2026"
+        else:
+            ssid, _mgmt, psk = self.extras.wifi_secret(name)
+        self.ssid = ssid
+        self.pw.blockSignals(True)
+        self.pw.setText(psk)
+        self.pw.blockSignals(False)
+        self.note.setText("" if psk else "パスワードを読み取れませんでした。ルーターのシールに書いてある"
+                                         "「暗号化キー」「パスワード」を上の欄に入れてください。")
+        self._draw()
+
+    def _draw(self):
+        payload = self.extras.qr_payload(self.ssid, self.pw.text())
+        m = self.extras.qr_matrix(payload)
+        if m is None:
+            self.note.setText("QR コードを作る部品（python3-qrcode）が入っていません。"
+                              "端末で「sudo apt install python3-qrcode」を実行してください。")
+        self.view.set_matrix(m)
+        self.ssid_label.setText(self.ssid)
+
+    def _save(self):
+        if not self.view.matrix:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "QR コードを保存", os.path.expanduser(f"~/WiFi_{self.ssid}.png"),
+                                              "PNG (*.png)")
+        if path:
+            self.view.image().save(path)
+            QMessageBox.information(self, APP_NAME, f"保存しました。\n{path}\n\n"
+                                    "パスワードが入っているので、知らない人に見せないよう気をつけてください。")
+
+
+# ====================================================================== 光回線の開通チェック
+class FiberCheckDialog(QDialog):
+    progress_sig = Signal(str, float, float)
+
+    def __init__(self, window):
+        super().__init__(window)
+        from . import extras
+        self.extras = extras
+        self.window = window
+        self.demo = window.demo
+        self.result = None
+        self.setWindowTitle(f"{APP_NAME}：光回線の開通チェック")
+        self.resize(760, 700)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label(
+            "<span style='font-size:15pt; font-weight:bold'>✅ 光回線の開通チェック</span><br>"
+            "光回線の工事が終わったら、ここで確かめましょう。速さ・応答・IPv6・DNS などを、"
+            "光回線の目安で採点します。せっかく光にしたのに設定のせいで遅い、という失敗を防げます。"
+            "<br><small>20〜30 秒ほどかかり、最大で約 60 MB の通信を使います。LAN ケーブルでつないで測るのがおすすめです。</small>"))
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setTextVisible(False)
+        lay.addWidget(self.bar)
+        self.body = _label("")
+        self.body.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        lay.addWidget(_scrolled(self.body), 1)
+        brow = QHBoxLayout()
+        self.go = _big_button("チェックする")
+        self.go.clicked.connect(self.start)
+        brow.addWidget(self.go)
+        self.copy = QPushButton("結果をコピー")
+        self.copy.setMinimumHeight(44)
+        self.copy.setEnabled(False)
+        self.copy.clicked.connect(self._copy)
+        brow.addWidget(self.copy)
+        self.rename = QPushButton("回線の記録の名前を変える")
+        self.rename.setMinimumHeight(44)
+        self.rename.setToolTip("回線の記録に、新しい回線の名前で残すようにします")
+        self.rename.clicked.connect(self._rename)
+        brow.addWidget(self.rename)
+        brow.addStretch()
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(44)
+        close.clicked.connect(self.accept)
+        brow.addWidget(close)
+        lay.addLayout(brow)
+        self.progress_sig.connect(lambda k, m, f: self.bar.setValue(int(min(f, 1) * 100)))
+
+    def start(self):
+        self.go.setEnabled(False)
+        self.body.setText("チェックしています…")
+        self.bar.setValue(0)
+        if self.demo:
+            QTimer.singleShot(2500, lambda: self._done(self.demo.fiber_result()))
+            return
+        run_later(self, lambda: self.extras.fiber_check(lambda k, m, f: self.progress_sig.emit(k, m, f)),
+                  self._done)
+
+    def _done(self, res):
+        self.go.setEnabled(True)
+        self.go.setText("もう一度チェックする")
+        self.bar.setValue(100)
+        if isinstance(res, Exception):
+            self.body.setText(f"チェックできませんでした：{res}")
+            return
+        self.result = res
+        self.copy.setEnabled(True)
+        icons = {"ok": ("✔", "#1b7f3b"), "info": ("ℹ", "#3b5ea8"), "warn": ("⚠", "#a15c00"), "ng": ("✖", "#b3261e")}
+        lines = []
+        for it in res["items"]:
+            icon, color = icons.get(it["level"], ("・", "#333"))
+            lines.append(f"<p><span style='color:{color}; font-weight:bold'>{icon}</span>　{it['text']}</p>")
+        bad = sum(1 for it in res["items"] if it["level"] in ("warn", "ng"))
+        head = ("<p style='font-size:15pt'><b>🎉 光回線は、ちゃんと速さを出せています。</b></p>" if bad == 0 else
+                f"<p style='font-size:15pt'><b>確かめたいところが {bad} つあります。</b></p>")
+        self.body.setText(head + "".join(lines))
+
+    def _copy(self):
+        if self.result:
+            QGuiApplication.clipboard().setText(self.extras.fiber_report(self.result))
+
+    def _rename(self):
+        from PySide6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, APP_NAME, "新しい回線の名前（回線の記録で使います）：",
+                                        text="ソフトバンク光")
+        if not ok or not name.strip():
+            return
+        if self.demo:
+            self.demo.record_label = name.strip()
+        else:
+            from . import record
+            record.save_settings(label=name.strip())
+        QMessageBox.information(self, APP_NAME, f"これからの回線の記録は「{name.strip()}」として残します。\n"
+                                "前の回線の記録と、時間帯ごとに比べられます。")

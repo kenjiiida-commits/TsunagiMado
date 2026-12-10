@@ -25,8 +25,8 @@ Version: ${VER}
 Section: admin
 Priority: optional
 Architecture: all
-Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, pciutils, pkexec | policykit-1
-Recommends: network-manager, ubuntu-drivers-common, mokutil, rfkill, iw, iputils-ping, bluez
+Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-qrcode, pciutils, pkexec | policykit-1
+Recommends: network-manager, ubuntu-drivers-common, mokutil, rfkill, iw, iputils-ping, bluez, libnotify-bin
 Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/TsunagiMado
 Description: Fix Wi-Fi, wired LAN and Bluetooth problems on Ubuntu
@@ -49,6 +49,12 @@ Description: Fix Wi-Fi, wired LAN and Bluetooth problems on Ubuntu
  It also measures your internet speed, shows a history of unexpected
  disconnections (so you can see whether a fix worked), and can hand the
  diagnosis to TazuneMado, a local AI helper.
+ .
+ New in 0.6.0: a lightweight watcher that notifies you when the internet
+ goes down (and tells whether the problem is inside your home or on the
+ line), with a log of outages; a QR code for your Wi-Fi so phones can
+ join without typing the password; and a check list for a newly
+ installed fiber line (link speed, download, latency, IPv6, DNS).
  .
  Includes a demo mode that replays the whole flow without changing
  anything on your PC.

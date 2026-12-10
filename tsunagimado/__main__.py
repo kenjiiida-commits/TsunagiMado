@@ -1,9 +1,14 @@
 import sys
 
 if "--record" in sys.argv:
-    # 自動記録（画面なし）。PySide6 は読み込まない
+    # 回線の自動記録（画面なし）。PySide6 は読み込まない
     from .record import run_once
     sys.exit(run_once())
+
+if "--watch" in sys.argv:
+    # 見張り（画面なし）
+    from .watch import run_once as watch_once
+    sys.exit(watch_once())
 
 from .app import main
 
