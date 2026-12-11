@@ -26,7 +26,7 @@ Section: admin
 Priority: optional
 Architecture: all
 Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-qrcode, pciutils, pkexec | policykit-1
-Recommends: network-manager, ubuntu-drivers-common, mokutil, rfkill, iw, iputils-ping, bluez, libnotify-bin
+Recommends: network-manager, ubuntu-drivers-common, mokutil, rfkill, iw, iputils-ping, bluez, libnotify-bin, ieee-data
 Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/TsunagiMado
 Description: Fix Wi-Fi, wired LAN and Bluetooth problems on Ubuntu
@@ -55,6 +55,11 @@ Description: Fix Wi-Fi, wired LAN and Bluetooth problems on Ubuntu
  line), with a log of outages; a QR code for your Wi-Fi so phones can
  join without typing the password; and a check list for a newly
  installed fiber line (link speed, download, latency, IPv6, DNS).
+ .
+ New in 0.7.0: a room-by-room Wi-Fi signal survey (to find the best
+ place for your router), a chart of Wi-Fi channel congestion in your
+ neighborhood with a recommended channel, and a button that opens your
+ router's settings page with a guide to the most common settings.
  .
  Includes a demo mode that replays the whole flow without changing
  anything on your PC.

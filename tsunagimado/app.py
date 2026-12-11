@@ -18,8 +18,8 @@ from . import __version__, detect, offline
 from . import history, netcheck
 from .demo import DemoSession
 from .dialogs import (AdapterGuideDialog, CarryInDialog, ConnectDialog, DropHistoryDialog,
-                      FiberCheckDialog, OfflineGuideDialog, QRDialog, RecordDialog, ScenarioDialog,
-                      SpeedDialog, WatchDialog)
+                      FiberCheckDialog, OfflineGuideDialog, QRDialog, RadioDialog, RecordDialog, RouterDialog,
+                      ScenarioDialog, SpeedDialog, WatchDialog)
 
 AUTOSTART_FILE = os.path.join(os.path.expanduser("~"), ".config", "autostart", "tsunagimado-after-reboot.desktop")
 TAZUNE_QUESTION = os.path.join(os.path.expanduser("~"), ".cache", "tsunagimado", "tazunemado-question.txt")
@@ -492,9 +492,11 @@ class MainWindow(QMainWindow):
             (("📶 速さを測る", "インターネットの速さ（下り・上り・応答）を測ります", self.open_speed),
              ("📈 回線の記録", "応答と速さを自動で記録して、時間帯ごとのグラフで見ます", self.open_record),
              ("🔔 見張り", "インターネットが止まったら知らせて、止まった時間を記録します", self.open_watch),
-             ("📋 切れた記録", "何日分かの「勝手に切れた」記録をグラフで見ます", self.open_drop_history)),
-            (("📱 Wi-Fi の QR", "スマホのカメラで読むだけで Wi-Fi につながる QR コードを出します", self.open_qr),
-             ("✅ 光回線チェック", "光回線の工事のあとに、速さ・応答・IPv6 などを確かめます", self.open_fiber),
+             ("📋 切れた記録", "何日分かの「勝手に切れた」記録をグラフで見ます", self.open_drop_history),
+             ("✅ 光回線チェック", "光回線の工事のあとに、速さ・応答・IPv6 などを確かめます", self.open_fiber)),
+            (("📡 電波さがし", "部屋ごとの電波の強さと、近所の Wi-Fi のチャンネルの混み具合を調べます", self.open_radio),
+             ("🌐 ルーターの設定", "ルーターの設定画面を開き、よく見るところを案内します", self.open_router),
+             ("📱 Wi-Fi の QR", "スマホのカメラで読むだけで Wi-Fi につながる QR コードを出します", self.open_qr),
              ("💬 たずね窓に相談", "診断結果を、たずね窓（AI の相談役）に渡して相談します", self.ask_tazune),
              ("🛒 USB 子機の選び方", "Ubuntu で動きやすい Wi-Fi・Bluetooth 子機の選び方", self.open_adapter_guide)))
         for items in rows:
@@ -739,6 +741,12 @@ class MainWindow(QMainWindow):
 
     def open_fiber(self):
         FiberCheckDialog(self).exec()
+
+    def open_radio(self):
+        RadioDialog(self).exec()
+
+    def open_router(self):
+        RouterDialog(self).exec()
 
     def ask_tazune(self):
         """診断結果を、たずね窓（AI の相談役）に渡す。"""

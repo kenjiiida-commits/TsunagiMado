@@ -1455,3 +1455,319 @@ class FiberCheckDialog(QDialog):
             record.save_settings(label=name.strip())
         QMessageBox.information(self, APP_NAME, f"これからの回線の記録は「{name.strip()}」として残します。\n"
                                 "前の回線の記録と、時間帯ごとに比べられます。")
+
+
+# ====================================================================== 電波さがし（部屋ごと・チャンネル混雑）
+_LEVEL_ICON = {"ok": ("✔", "#1b7f3b"), "info": ("ℹ", "#3b5ea8"), "warn": ("⚠", "#a15c00"), "ng": ("✖", "#b3261e")}
+
+
+def _advice_html(lines):
+    out = []
+    for level, text in lines:
+        icon, color = _LEVEL_ICON.get(level, ("・", "#333"))
+        out.append(f"<p style='margin:4px 0'><span style='color:{color}; font-weight:bold'>{icon}</span>　{text}</p>")
+    return "".join(out)
+
+
+class SpotChart(QWidget):
+    """場所ごとの電波の強さ（横棒）。"""
+
+    def __init__(self):
+        super().__init__()
+        self.items = []
+        self.setMinimumHeight(120)
+
+    def set_items(self, items):
+        latest = {}
+        for x in items:
+            latest[x["place"]] = x
+        self.items = list(latest.values())
+        self.setMinimumHeight(max(120, 34 * len(self.items) + 30))
+        self.update()
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QColor, QPainter, QPen
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if not self.items:
+            p.setPen(QPen(QColor("#777")))
+            p.drawText(self.rect(), Qt.AlignCenter, "まだ測っていません。場所の名前を入れて「この場所で測る」を押してください。")
+            p.end()
+            return
+        left, right = 130, 150
+        w = self.width() - left - right
+        for i, x in enumerate(self.items):
+            y = 10 + i * 34
+            p.setPen(QPen(QColor("#333")))
+            p.drawText(0, y, left - 10, 24, Qt.AlignRight | Qt.AlignVCenter, x["place"])
+            p.fillRect(left, y + 3, w, 18, QColor("#eee"))
+            s = x.get("signal", 0)
+            color = QColor("#1b7f3b") if s >= 70 else QColor("#e9a100") if s >= 45 else QColor("#b3261e")
+            p.fillRect(left, y + 3, int(w * s / 100), 18, color)
+            r = x.get("router_ms")
+            p.drawText(left + w + 8, y, right, 24, Qt.AlignLeft | Qt.AlignVCenter,
+                       f"{s}%  {x.get('band', '')}" + (f"  {r}ms" if r is not None else ""))
+        p.end()
+
+
+class ChannelChart(QWidget):
+    """チャンネルごとの混み具合（棒グラフ）。自分のチャンネルに印。"""
+
+    def __init__(self):
+        super().__init__()
+        self.load, self.mine, self.title = {}, None, ""
+        self.setMinimumHeight(190)
+
+    def set_data(self, load, mine, title):
+        self.load, self.mine, self.title = load, mine, title
+        self.update()
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QColor, QPainter, QPen
+        p = QPainter(self)
+        w, h = self.width(), self.height()
+        left, right, top, bottom = 10, 10, 24, 34
+        p.setPen(QPen(QColor("#333")))
+        p.drawText(left, 0, w, 20, Qt.AlignLeft | Qt.AlignVCenter, self.title)
+        chans = sorted(self.load)
+        if not chans:
+            p.setPen(QPen(QColor("#777")))
+            p.drawText(self.rect(), Qt.AlignCenter, "この周波数の Wi-Fi は見つかりませんでした。")
+            p.end()
+            return
+        top_val = max(list(self.load.values()) + [2.0])
+        cw = (w - left - right) / len(chans)
+        for i, c in enumerate(chans):
+            v = self.load[c]
+            x = left + i * cw
+            bh = (h - top - bottom) * v / top_val
+            color = QColor("#e95420") if c == self.mine else (QColor("#b3261e") if v >= 2 else QColor("#7a9cc6"))
+            p.fillRect(int(x + cw * 0.15), int(h - bottom - bh), max(2, int(cw * 0.7)), max(2, int(bh)), color)
+            p.setPen(QPen(QColor("#e95420") if c == self.mine else QColor("#555")))
+            p.drawText(int(x), h - bottom + 2, int(cw), 16, Qt.AlignCenter, str(c))
+            if c == self.mine:
+                p.drawText(int(x) - 20, h - bottom + 16, int(cw) + 40, 16, Qt.AlignCenter, "この家")
+        p.setPen(QPen(QColor("#999")))
+        p.drawLine(left, h - bottom, w - right, h - bottom)
+        p.end()
+
+
+class RadioDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        from . import wifitools
+        self.wt = wifitools
+        self.demo = window.demo
+        self.setWindowTitle(f"{APP_NAME}：電波さがし")
+        self.resize(820, 760)
+        lay = QVBoxLayout(self)
+        tabs = QTabWidget()
+        tabs.addTab(self._room_tab(), "🏠 部屋ごとの電波")
+        tabs.addTab(self._channel_tab(), "📊 チャンネルの混み具合")
+        lay.addWidget(tabs, 1)
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(40)
+        close.clicked.connect(self.accept)
+        lay.addWidget(close, 0, Qt.AlignRight)
+        self._refresh_spots()
+
+    # ---- 部屋ごと
+    def _room_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.addWidget(_label(
+            "<b>ノートパソコンを持って部屋を回り、場所ごとに電波を測ります。</b>"
+            "ルーターの置き場所や、中継器が要るかどうかを決めるのに使えます。1か所 10 秒ほどです。"))
+        row = QHBoxLayout()
+        row.addWidget(QLabel("家の名前："))
+        self.survey_name = QComboBox()
+        self.survey_name.setEditable(True)
+        names = ["いまの家", "南港の新居"] if self.demo else (self.wt.surveys() or [])
+        cur = "いまの家" if self.demo else self.wt.survey_settings()["name"]
+        for n in [cur] + [n for n in names if n != cur]:
+            self.survey_name.addItem(n)
+        self.survey_name.setToolTip("引越し先など、家ごとに分けて記録できます")
+        self.survey_name.currentTextChanged.connect(self._survey_changed)
+        row.addWidget(self.survey_name, 1)
+        lay.addLayout(row)
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("いまいる場所："))
+        self.place = QComboBox()
+        self.place.setEditable(True)
+        for n in ("居間", "台所", "寝室", "書斎", "玄関", "ベランダ側"):
+            self.place.addItem(n)
+        self.place.setCurrentText("")
+        self.place.lineEdit().setPlaceholderText("例：居間、寝室、母の部屋")
+        row2.addWidget(self.place, 1)
+        self.measure_btn = _big_button("この場所で測る")
+        self.measure_btn.clicked.connect(self._measure)
+        row2.addWidget(self.measure_btn)
+        lay.addLayout(row2)
+        self.room_status = _label("")
+        lay.addWidget(self.room_status)
+        self.spot_chart = SpotChart()
+        lay.addWidget(_scrolled(self.spot_chart), 1)
+        self.room_advice = _label("")
+        lay.addWidget(self.room_advice)
+        drow = QHBoxLayout()
+        dele = QPushButton("最後の測定を消す")
+        dele.clicked.connect(self._delete_last)
+        drow.addWidget(dele)
+        drow.addStretch()
+        lay.addLayout(drow)
+        return w
+
+    def _survey_changed(self, name):
+        if not self.demo and name.strip():
+            self.wt.save_survey_name(name.strip())
+        self._refresh_spots()
+
+    def _items(self):
+        if self.demo:
+            return self.demo.survey_spots(self.survey_name.currentText())
+        return self.wt.spots(self.survey_name.currentText().strip() or None)
+
+    def _refresh_spots(self):
+        items = self._items()
+        self.spot_chart.set_items(items)
+        self.room_advice.setText(_advice_html(self.wt.survey_advice(items)))
+
+    def _measure(self):
+        place = self.place.currentText().strip()
+        if not place:
+            QMessageBox.information(self, APP_NAME, "いまいる場所の名前を入れてください（例：寝室）。")
+            return
+        self.measure_btn.setEnabled(False)
+        self.room_status.setText(f"「{place}」で測っています…（10 秒ほど）")
+        if self.demo:
+            QTimer.singleShot(1500, lambda: self._measured(self.demo.measure_spot(place)))
+            return
+        run_later(self, lambda: self.wt.measure_spot(place), self._measured)
+
+    def _measured(self, res):
+        self.measure_btn.setEnabled(True)
+        if isinstance(res, Exception):
+            self.room_status.setText(f"<span style='color:#b3261e'>測れませんでした：{res}</span>")
+            return
+        if self.demo:
+            self.demo.add_spot(self.survey_name.currentText(), res)
+        else:
+            self.wt.add_spot(res, self.survey_name.currentText().strip() or None)
+        r = res.get("router_ms")
+        self.room_status.setText(f"「{res['place']}」：電波 <b>{res['signal']}%</b>（{res['band']}・{res['chan']} チャンネル）"
+                                 + (f"、ルーターまで {r} ms" if r is not None else "")
+                                 + "。次の場所に移って、また測ってください。")
+        self.place.setCurrentText("")
+        self._refresh_spots()
+
+    def _delete_last(self):
+        items = self._items()
+        if not items:
+            return
+        if self.demo:
+            self.demo.delete_last_spot(self.survey_name.currentText())
+        else:
+            self.wt.delete_spot(len(items) - 1, self.survey_name.currentText().strip() or None)
+        self._refresh_spots()
+
+    # ---- チャンネル
+    def _channel_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.addWidget(_label(
+            "<b>近所の Wi-Fi が、どのチャンネルに集まっているかを見ます。</b>"
+            "同じチャンネルに強い電波が多いと、道路の渋滞のように遅くなります。"
+            "空いているチャンネルが分かったら、ルーターの設定画面で変えられます。"))
+        self.chan_btn = _big_button("近くの Wi-Fi を調べる")
+        self.chan_btn.clicked.connect(self._scan)
+        lay.addWidget(self.chan_btn, 0, Qt.AlignLeft)
+        self.chart24 = ChannelChart()
+        self.chart5 = ChannelChart()
+        lay.addWidget(self.chart24)
+        lay.addWidget(self.chart5)
+        self.chan_advice = _label("")
+        self.chan_advice.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        lay.addWidget(_scrolled(self.chan_advice), 1)
+        return w
+
+    def _scan(self):
+        self.chan_btn.setEnabled(False)
+        self.chan_advice.setText("調べています…（10 秒ほど）")
+        if self.demo:
+            QTimer.singleShot(1200, lambda: self._scanned(self.demo.scan_aps()))
+            return
+        run_later(self, self.wt.scan_all, self._scanned)
+
+    def _scanned(self, aps):
+        self.chan_btn.setEnabled(True)
+        if isinstance(aps, Exception) or not aps:
+            self.chan_advice.setText("近くの Wi-Fi を調べられませんでした。Wi-Fi が入になっているか確かめてください。")
+            return
+        r = self.wt.channel_advice(aps)
+        m24 = r["mine24"]["chan"] if r["mine24"] else None
+        m5 = r["mine5"]["chan"] if r["mine5"] else None
+        self.chart24.set_data(r["load24"], m24, "2.4GHz の混み具合（高いほど混んでいる・オレンジが この家のチャンネル）")
+        self.chart5.set_data(r["load5"], m5, "5GHz の混み具合")
+        self.chan_advice.setText(_advice_html(r["lines"]))
+
+
+# ====================================================================== ルーターの設定画面
+class RouterDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        from . import wifitools
+        self.wt = wifitools
+        self.demo = window.demo
+        self.setWindowTitle(f"{APP_NAME}：ルーターの設定画面")
+        self.resize(720, 640)
+        lay = QVBoxLayout(self)
+        info = {"ip": "192.168.3.1", "mac": "", "maker": "ZTE",
+                "hint": wifitools.MAKER_HINT["ZTE"]} if self.demo else wifitools.router_info()
+        self.ip = info["ip"]
+        head = ("<span style='font-size:15pt; font-weight:bold'>🌐 ルーターの設定画面</span><br>"
+                "ルーターの設定（IPv6・チャンネル・パスワードなど）は、ブラウザで開く「設定画面」で変えます。")
+        if not self.ip:
+            head += "<p><b style='color:#b3261e'>ルーターが見つかりません。</b>ネットにつながっているか確かめてください。</p>"
+        else:
+            head += f"<p>このパソコンのルーター：<b style='font-size:14pt'>{self.ip}</b>"
+            if info.get("maker"):
+                head += f"　（メーカー：<b>{info['maker']}</b>）"
+            head += "</p>"
+            if info.get("hint"):
+                head += f"<p>🔑 {info['hint']}</p>"
+            else:
+                head += ("<p>🔑 設定画面に入るユーザー名とパスワードは、ルーター本体のシールか説明書に書いてあることが多いです。"
+                         "Wi-Fi のパスワードとは別のものです。</p>")
+        lay.addWidget(_label(head))
+        row = QHBoxLayout()
+        b1 = _big_button("設定画面を開く")
+        b1.setEnabled(bool(self.ip))
+        b1.clicked.connect(lambda: self._open("http"))
+        b2 = QPushButton("開けないとき（https で開く）")
+        b2.setMinimumHeight(44)
+        b2.setEnabled(bool(self.ip))
+        b2.clicked.connect(lambda: self._open("https"))
+        row.addWidget(b1)
+        row.addWidget(b2)
+        row.addStretch()
+        lay.addLayout(row)
+        tips = "".join(f"<li><b>{t}</b>：{d}</li>" for t, d in wifitools.ROUTER_TIPS)
+        lay.addWidget(_label(
+            "<h3 style='margin-bottom:0'>よく見るところ</h3><ul style='margin-top:4px'>" + tips + "</ul>"
+            "<p><small>⚠ 設定を変える前に、いまの値をメモか写真で残しておくと、元に戻せて安心です。"
+            "「初期化」「リセット」は押さないでください（全部の設定が消えます）。<br>"
+            "ソフトバンクエアーやスマホの回線を使うホームルーターでは、IPv6 などの細かい設定はできないことがあります。</small></p>"))
+        lay.addStretch()
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(40)
+        close.clicked.connect(self.accept)
+        lay.addWidget(close, 0, Qt.AlignRight)
+
+    def _open(self, scheme):
+        url = f"{scheme}://{self.ip}/"
+        if self.demo:
+            QMessageBox.information(self, APP_NAME, f"（お試し）本物では、ブラウザで {url} を開きます。")
+            return
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl(url))

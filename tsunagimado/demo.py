@@ -202,6 +202,41 @@ class DemoSession:
                                       "「v6プラス」などの名前）と、それに対応したルーターの設定が働いているか、プロバイダーの案内で確かめてください。"},
             {"level": "ok", "text": "ホームページの名前も引けています（DNS は正常）。"}]}
 
+    # ---- 電波さがし（お試し用）
+    _spots = None
+
+    def survey_spots(self, name):
+        if self._spots is None:
+            self._spots = {"いまの家": [
+                {"place": "居間", "signal": 84, "band": "5GHz", "chan": 36, "router_ms": 2, "rate": 866},
+                {"place": "台所", "signal": 66, "band": "5GHz", "chan": 36, "router_ms": 4, "rate": 585},
+                {"place": "寝室", "signal": 38, "band": "2.4GHz", "chan": 6, "router_ms": 31, "rate": 65},
+            ], "南港の新居": []}
+        return self._spots.setdefault(name, [])
+
+    def measure_spot(self, place):
+        import random
+        sig = random.randint(35, 90)
+        return {"place": place, "signal": sig, "band": "5GHz" if sig > 50 else "2.4GHz",
+                "chan": 36 if sig > 50 else 6, "router_ms": 2 if sig > 70 else 12, "rate": sig * 9}
+
+    def add_spot(self, name, spot):
+        self.survey_spots(name).append(spot)
+
+    def delete_last_spot(self, name):
+        items = self.survey_spots(name)
+        if items:
+            items.pop()
+
+    def scan_aps(self):
+        def ap(i, ssid, chan, sig, use=False):
+            return {"in_use": use, "bssid": f"{i:02x}:11:22:33:44:{i:02x}", "ssid": ssid, "chan": chan,
+                    "freq": 2407 + chan * 5 if chan <= 13 else 5000 + chan * 5, "signal": sig, "rate": 0}
+        return [ap(1, "Home-WiFi-2G", 8, 88), ap(2, "Home-WiFi-5G", 36, 80, True),
+                ap(3, "aterm-1a2b3c-g", 1, 72), ap(4, "Buffalo-G-1234", 6, 66), ap(5, "SPWN_H36_ab12", 6, 58),
+                ap(6, "elecom-5c2d", 11, 41), ap(7, "0024A5XXXXXX", 3, 35), ap(8, "aterm-1a2b3c-a", 36, 64),
+                ap(9, "Buffalo-A-1234", 44, 55), ap(10, "SPWN_H36_ab12_5G", 100, 47), ap(11, "jcom-xxxx", 1, 28)]
+
     def files(self):
         return [{"filename": n, "size": z, "url": "", "hash_type": "SHA256", "hash": ""}
                 for n, z in self.s["files"]]
