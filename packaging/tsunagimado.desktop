@@ -4,11 +4,12 @@ Name=TsunagiMado
 Name[ja]=つなぎ窓
 Comment=Fix Wi-Fi and Bluetooth problems
 Comment[ja]=Wi-Fi と Bluetooth を調べて、つながるまで手伝う
-Exec=tsunagimado
+Exec=tsunagimado %f
 Icon=tsunagimado
 Terminal=false
 Categories=System;Settings;HardwareSettings;Network;
 Keywords=wifi;wireless;driver;network;bluetooth;ドライバー;無線;
+MimeType=application/x-tsunagimado-report;
 Actions=demo;
 
 [Desktop Action demo]

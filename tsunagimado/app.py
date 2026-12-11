@@ -18,7 +18,7 @@ from . import __version__, detect, offline
 from . import history, netcheck
 from .demo import DemoSession
 from .dialogs import (AdapterGuideDialog, CarryInDialog, ConnectDialog, DropHistoryDialog,
-                      FiberCheckDialog, OfflineGuideDialog, QRDialog, RadioDialog, RecordDialog, RouterDialog,
+                      FamilyDialog, FiberCheckDialog, MonthlyDialog, OfflineGuideDialog, ReportViewDialog, QRDialog, RadioDialog, RecordDialog, RouterDialog,
                       ScenarioDialog, SpeedDialog, WatchDialog)
 
 AUTOSTART_FILE = os.path.join(os.path.expanduser("~"), ".config", "autostart", "tsunagimado-after-reboot.desktop")
@@ -493,10 +493,13 @@ class MainWindow(QMainWindow):
              ("📈 回線の記録", "応答と速さを自動で記録して、時間帯ごとのグラフで見ます", self.open_record),
              ("🔔 見張り", "インターネットが止まったら知らせて、止まった時間を記録します", self.open_watch),
              ("📋 切れた記録", "何日分かの「勝手に切れた」記録をグラフで見ます", self.open_drop_history),
+             ("🗓 月まとめ", "ひと月分の記録を 1 枚にまとめます（回線会社への相談用）", self.open_monthly),
              ("✅ 光回線チェック", "光回線の工事のあとに、速さ・応答・IPv6 などを確かめます", self.open_fiber)),
             (("📡 電波さがし", "部屋ごとの電波の強さと、近所の Wi-Fi のチャンネルの混み具合を調べます", self.open_radio),
              ("🌐 ルーターの設定", "ルーターの設定画面を開き、よく見るところを案内します", self.open_router),
              ("📱 Wi-Fi の QR", "スマホのカメラで読むだけで Wi-Fi につながる QR コードを出します", self.open_qr),
+             ("🩺 診断ファイル", "家族のパソコンの診断を開く・このパソコンの結果を保存・Live USB 用のチェック道具を作る",
+              self.open_family),
              ("💬 たずね窓に相談", "診断結果を、たずね窓（AI の相談役）に渡して相談します", self.ask_tazune),
              ("🛒 USB 子機の選び方", "Ubuntu で動きやすい Wi-Fi・Bluetooth 子機の選び方", self.open_adapter_guide)))
         for items in rows:
@@ -514,6 +517,15 @@ class MainWindow(QMainWindow):
                 "demo",
                 f"<b>お試しモード：{demo.s['title']}</b><br>"
                 "画面の流れだけを再現しています。本物のドライバーは入れず、パソコンの設定も変えません。"))
+
+        if not demo:
+            from . import report as _report
+            if _report.is_live_session():
+                root.addWidget(NoticeBox(
+                    "info",
+                    "<b>Live USB（お試し起動）で動いています。</b><br>"
+                    "下の結果で、このパソコンに Ubuntu を入れたら Wi-Fi などが動くかが分かります。"
+                    "「🩺 診断ファイル」で結果を USB メモリに保存しておくと、あとで見直せます。"))
 
         self.notices = QVBoxLayout()
         self.notices.setSpacing(8)
@@ -742,6 +754,21 @@ class MainWindow(QMainWindow):
     def open_fiber(self):
         FiberCheckDialog(self).exec()
 
+    def open_monthly(self):
+        MonthlyDialog(self).exec()
+
+    def open_family(self):
+        FamilyDialog(self).exec()
+
+    def open_report_file(self, path):
+        from . import report
+        try:
+            rep = report.load(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, APP_NAME, f"診断ファイルを開けませんでした。\n{e}")
+            return
+        ReportViewDialog(self, rep).exec()
+
     def open_radio(self):
         RadioDialog(self).exec()
 
@@ -755,8 +782,10 @@ class MainWindow(QMainWindow):
         report = detect.report_text(self.result)
         if self.demo:
             report = "（お試しモードの結果です）\n" + report
-        question = ("つなぎ窓で Wi-Fi・有線 LAN・Bluetooth を調べた結果です。"
-                    "困っていること：（ここに書いてください）\n\n" + report)
+        self.ask_tazune_text("つなぎ窓で Wi-Fi・有線 LAN・Bluetooth を調べた結果です。"
+                             "困っていること：（ここに書いてください）\n\n" + report)
+
+    def ask_tazune_text(self, question):
         QGuiApplication.clipboard().setText(question)
         exe = shutil.which("tazunemado")
         if not exe:
@@ -1164,4 +1193,7 @@ def main():
         return 2
     w = MainWindow(demo=DemoSession(demo_key) if demo_key else None, after_reboot=after_reboot)
     w.show()
+    files = [a for a in sys.argv[1:] if a.endswith(".tsunagi") and os.path.exists(a)]
+    if files:
+        QTimer.singleShot(300, lambda: w.open_report_file(files[0]))
     return app.exec()

@@ -237,6 +237,21 @@ class DemoSession:
                 ap(6, "elecom-5c2d", 11, 41), ap(7, "0024A5XXXXXX", 3, 35), ap(8, "aterm-1a2b3c-a", 36, 64),
                 ap(9, "Buffalo-A-1234", 44, 55), ap(10, "SPWN_H36_ab12_5G", 100, 47), ap(11, "jcom-xxxx", 1, 28)]
 
+    # ---- 診断ファイル（お試し用）
+    def family_report(self):
+        return {"format": "tsunagimado-report", "version": 1, "app": "0.8.0", "made": "2026-12-11T19:30:00+09:00",
+                "host": "ani-laptop", "os": "Ubuntu 26.04 LTS", "machine": "LENOVO IdeaPad Slim 3", "live": True,
+                "verdict": [
+                    ["info", "Wi-Fi（MediaTek MT7902）：Ubuntu に最初から入っているドライバーでは動きませんが、"
+                             "<b>ドライバー（linux-oem-26.04）を入れれば動く見込み</b>です。入れるにはネットが要るので、"
+                             "有線 LAN かスマホの USB テザリングを用意してください。"],
+                    ["ok", "有線 LAN（Realtek RTL8111）：そのまま動きます。"],
+                    ["ok", "Bluetooth（MediaTek MT7902 Bluetooth）：動きます。"]],
+                "text": "つなぎ窓 診断結果\nカーネル: 7.0.0-14-generic\nインターネット: つながっている\n"
+                        "セキュアブート: True\n電波: オン\n\n[PCI 0000:02:00.0] MediaTek MT7902 802.11ax\n"
+                        "  ID: 14c3:7902\n  種類: MediaTek MT7902\n  使用中のドライバー: なし\n"
+                        "  無線インターフェース: なし\n  状態: ドライバーなし\n"}
+
     def files(self):
         return [{"filename": n, "size": z, "url": "", "hash_type": "SHA256", "hash": ""}
                 for n, z in self.s["files"]]

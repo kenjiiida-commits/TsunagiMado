@@ -17,6 +17,8 @@ exec python3 -m tsunagimado "$@"
 SH
 chmod 755 "$B/usr/bin/tsunagimado"
 cp packaging/tsunagimado.desktop "$B/usr/share/applications/"
+mkdir -p "$B/usr/share/mime/packages"
+cp packaging/tsunagimado-mime.xml "$B/usr/share/mime/packages/tsunagimado.xml"
 cp tsunagimado/tsunagimado.svg "$B/usr/share/icons/hicolor/scalable/apps/"
 cp LICENSE "$B/usr/share/doc/tsunagimado/copyright"
 cat > "$B/DEBIAN/control" <<CTRL
@@ -60,6 +62,12 @@ Description: Fix Wi-Fi, wired LAN and Bluetooth problems on Ubuntu
  place for your router), a chart of Wi-Fi channel congestion in your
  neighborhood with a recommended channel, and a button that opens your
  router's settings page with a guide to the most common settings.
+ .
+ New in 0.8.0: a monthly summary of your connection (slow nights,
+ outages) that you can print or show to your provider; diagnosis files
+ (.tsunagi) to help family members from a distance; and a portable
+ check tool that runs from an Ubuntu live USB, without installing, to
+ see whether Wi-Fi will work before you install Ubuntu.
  .
  Includes a demo mode that replays the whole flow without changing
  anything on your PC.

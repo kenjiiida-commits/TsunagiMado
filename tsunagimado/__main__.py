@@ -10,6 +10,11 @@ if "--watch" in sys.argv:
     from .watch import run_once as watch_once
     sys.exit(watch_once())
 
+if "--check" in sys.argv:
+    # 画面なしのチェック（診断ファイルを作る）
+    from .report import run_check
+    sys.exit(run_check())
+
 from .app import main
 
 sys.exit(main())

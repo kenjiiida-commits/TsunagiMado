@@ -1771,3 +1771,248 @@ class RouterDialog(QDialog):
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl(url))
+
+
+# ====================================================================== 月ごとのまとめ
+class MonthlyDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        from . import monthly, record, watch, history
+        self.monthly = monthly
+        self.demo = window.demo
+        self.setWindowTitle(f"{APP_NAME}：月ごとのまとめ")
+        self.resize(900, 760)
+        if self.demo:
+            self.recs = []
+            for r in self.demo.record_data():
+                t = history.parse_time(r["time"])
+                if t:
+                    self.recs.append(dict(r, _t=t.astimezone()))
+            self.outs, self.drops = self.demo.outages(), []
+        else:
+            self.recs, self.outs = record.records(), watch.outages()
+            try:
+                self.drops = history.drop_events(400)[0]
+            except Exception:
+                self.drops = []
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label(
+            "<span style='font-size:15pt; font-weight:bold'>🗓 月ごとのまとめ</span><br>"
+            "「回線の記録」「見張り」「切れた記録」を、ひと月分 1 枚にまとめます。"
+            "回線会社に相談するときに、そのまま見せたり印刷したりできます。"))
+        row = QHBoxLayout()
+        row.addWidget(QLabel("月："))
+        self.combo = QComboBox()
+        for ym in monthly.months_available(self.recs, self.outs):
+            self.combo.addItem(f"{ym[0]}年{ym[1]}月", ym)
+        self.combo.currentIndexChanged.connect(self._show)
+        row.addWidget(self.combo)
+        row.addStretch()
+        lay.addLayout(row)
+        self.body = _label("")
+        self.body.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.body.setStyleSheet("QLabel { background: white; padding: 10px; }")
+        lay.addWidget(_scrolled(self.body), 1)
+        brow = QHBoxLayout()
+        save = _big_button("保存（印刷・PDF にも）")
+        save.setToolTip("HTML で保存します。ブラウザで開いて「印刷」から PDF にもできます")
+        save.clicked.connect(self._save)
+        copy = QPushButton("文章でコピー")
+        copy.setMinimumHeight(44)
+        copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.monthly.to_text(self.m)))
+        brow.addWidget(save)
+        brow.addWidget(copy)
+        brow.addStretch()
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(44)
+        close.clicked.connect(self.accept)
+        brow.addWidget(close)
+        lay.addLayout(brow)
+        self._show()
+
+    def _show(self):
+        ym = self.combo.currentData()
+        self.m = self.monthly.build(ym, self.recs, self.outs, self.drops)
+        self.body.setText(self.monthly.to_html(self.m, full=False))
+
+    def _save(self):
+        y, mo = self.m["ym"]
+        path, _ = QFileDialog.getSaveFileName(self, "月まとめを保存",
+                                              os.path.expanduser(f"~/回線の月まとめ_{y}-{mo:02d}.html"), "HTML (*.html)")
+        if not path:
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(self.monthly.to_html(self.m, full=True))
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setText(f"保存しました。\n{path}\n\nブラウザで開いて「印刷」を選ぶと、紙や PDF にできます。")
+        op = box.addButton("ブラウザで開く", QMessageBox.AcceptRole)
+        box.addButton("閉じる", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is op:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+
+# ====================================================================== 診断ファイル（家族の PC・入れる前に確かめる）
+class ReportViewDialog(QDialog):
+    """診断ファイル（.tsunagi）を見る。"""
+
+    def __init__(self, window, rep):
+        super().__init__(window)
+        self.window, self.rep = window, rep
+        self.setWindowTitle(f"{APP_NAME}：診断ファイル（{rep.get('host', '')}）")
+        self.resize(820, 760)
+        lay = QVBoxLayout(self)
+        made = (rep.get("made") or "")[:16].replace("T", " ")
+        head = (f"<span style='font-size:15pt; font-weight:bold'>🩺 {rep.get('host', '')} の診断</span><br>"
+                f"パソコン：<b>{rep.get('machine', '不明')}</b><br>"
+                f"OS：{rep.get('os', '不明')}" + ("　<b style='color:#e95420'>（Live USB で起動して調べたもの）</b>"
+                                                 if rep.get("live") else "")
+                + f"<br><small>調べた日時：{made}（つなぎ窓 {rep.get('app', '')}）</small>")
+        lay.addWidget(_label(head))
+        title = "Ubuntu を入れたら動くか（見立て）" if rep.get("live") else "見立て"
+        lay.addWidget(_label(f"<h3 style='margin-bottom:0'>{title}</h3>" + _advice_html(
+            [tuple(x) for x in rep.get("verdict", [])])))
+        lay.addWidget(_label("<h3 style='margin-bottom:0'>くわしい診断結果</h3>"))
+        from PySide6.QtWidgets import QPlainTextEdit
+        te = QPlainTextEdit(rep.get("text", ""))
+        te.setReadOnly(True)
+        lay.addWidget(te, 1)
+        brow = QHBoxLayout()
+        copy = QPushButton("文章でコピー")
+        copy.setMinimumHeight(40)
+        copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self._text()))
+        brow.addWidget(copy)
+        ask = QPushButton("💬 たずね窓に相談")
+        ask.setMinimumHeight(40)
+        ask.clicked.connect(self._ask)
+        brow.addWidget(ask)
+        brow.addStretch()
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(40)
+        close.clicked.connect(self.accept)
+        brow.addWidget(close)
+        lay.addLayout(brow)
+
+    def _text(self):
+        from . import report
+        r = self.rep
+        return (f"つなぎ窓の診断ファイル（{r.get('host')} / {r.get('machine')} / {r.get('os')}"
+                + ("・Live USB" if r.get("live") else "") + "）\n\n■ 見立て\n"
+                + report.verdict_text([tuple(x) for x in r.get("verdict", [])]) + "\n\n" + r.get("text", ""))
+
+    def _ask(self):
+        w = self.window
+        if hasattr(w, "ask_tazune_text"):
+            w.ask_tazune_text("家族（または別）のパソコンを、つなぎ窓で調べた結果です。困っていること：（ここに書いてください）\n\n"
+                              + self._text())
+
+
+class FamilyDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        from . import report
+        self.report = report
+        self.window = window
+        self.demo = window.demo
+        self.setWindowTitle(f"{APP_NAME}：診断ファイル")
+        self.resize(760, 700)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label(
+            "<span style='font-size:15pt; font-weight:bold'>🩺 診断ファイル</span><br>"
+            "パソコンの Wi-Fi・有線 LAN・Bluetooth を調べた結果を、1つのファイルにして持ち運べます。"))
+
+        def section(title, text, buttons):
+            box = QFrame()
+            box.setObjectName("sec")
+            box.setStyleSheet("#sec { background:#f6f6f6; border:1px solid #ddd; border-radius:8px; }"
+                              " QLabel { background: transparent; }")
+            bl = QVBoxLayout(box)
+            bl.addWidget(_label(f"<b style='font-size:12pt'>{title}</b><br>{text}"))
+            row = QHBoxLayout()
+            for t, slot, big in buttons:
+                b = _big_button(t) if big else QPushButton(t)
+                b.setMinimumHeight(40)
+                b.clicked.connect(slot)
+                row.addWidget(b)
+            row.addStretch()
+            bl.addLayout(row)
+            lay.addWidget(box)
+
+        section("👪 家族や友だちのパソコンを見てあげる",
+                "相手のパソコンで調べた「診断ファイル（.tsunagi）」を送ってもらい（LINE・メール・USB メモリなど）、"
+                "ここで開きます。相手のパソコンにつなぎ窓が入っていれば、下の「このパソコンの診断ファイルを保存」で作れます。"
+                "入っていなければ、いちばん下の「チェック道具」を渡してください（インストールなしで動きます）。",
+                [("診断ファイルを開く", self._open, True)])
+        section("💾 このパソコンの診断ファイルを保存",
+                "このパソコンの結果をファイルにします。人に相談するときや、あとで比べるときに使えます。",
+                [("このパソコンの診断ファイルを保存", self._save, False)])
+        section("🔎 入れる前に確かめる（チェック道具）",
+                "USB メモリに「チェック道具」を作っておくと、Ubuntu の Live USB（お試し起動）で起動したパソコンでも、"
+                "インストールなしで「Ubuntu を入れたら Wi-Fi などが動くか」を調べられます。"
+                "パソコンを買う前・事務所のパソコンを用意する前の確認や、家族のパソコンの診断に使えます。"
+                "<br><small>使うときは、作ったフォルダーで端末を開き「python3 tsunagimado-check.pyz」と打つだけです"
+                "（使い方の紙も一緒に作ります）。</small>",
+                [("チェック道具を作る", self._tool, False)])
+        lay.addStretch()
+        close = QPushButton("閉じる")
+        close.setMinimumHeight(40)
+        close.clicked.connect(self.accept)
+        lay.addWidget(close, 0, Qt.AlignRight)
+
+    def _open(self):
+        if self.demo:
+            ReportViewDialog(self.window, self.demo.family_report()).exec()
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "診断ファイルを開く", os.path.expanduser("~"),
+                                              "つなぎ窓の診断ファイル (*.tsunagi);;すべてのファイル (*)")
+        if not path:
+            return
+        try:
+            rep = self.report.load(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, APP_NAME, f"開けませんでした。\n{e}")
+            return
+        ReportViewDialog(self.window, rep).exec()
+
+    def _save(self):
+        if self.demo:
+            QMessageBox.information(self, APP_NAME, "（お試し）本物では、このパソコンの診断ファイルを保存します。")
+            return
+        if not self.window.result:
+            QMessageBox.information(self, APP_NAME, "まだ調べ終わっていません。少し待ってからもう一度押してください。")
+            return
+        rep = self.report.build(self.window.result)
+        path, _ = QFileDialog.getSaveFileName(self, "診断ファイルを保存",
+                                              os.path.join(os.path.expanduser("~"), self.report.default_filename(rep)),
+                                              "つなぎ窓の診断ファイル (*.tsunagi)")
+        if not path:
+            return
+        if not path.endswith(self.report.EXT):
+            path += self.report.EXT
+        try:
+            self.report.save(rep, path)
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"保存できませんでした。\n{e}")
+            return
+        QMessageBox.information(self, APP_NAME, f"保存しました。\n{path}\n\n"
+                                "このファイルを、LINE やメールで相談相手に送ってください。")
+
+    def _tool(self):
+        if self.demo:
+            QMessageBox.information(self, APP_NAME, "（お試し）本物では、選んだフォルダー（USB メモリなど）に\n"
+                                    "「tsunagimado-check.pyz」と使い方の紙を作ります。")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "チェック道具を作る場所（USB メモリなど）", "/media")
+        if not folder:
+            return
+        try:
+            tool, howto = self.report.make_tool(folder)
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"作れませんでした。\n{e}")
+            return
+        QMessageBox.information(self, APP_NAME, f"作りました。\n{tool}\n{howto}\n\n"
+                                "調べたいパソコンでこのフォルダーを開き、使い方の紙のとおりに動かしてください。"
+                                "結果の「つなぎ窓診断_….tsunagi」は、ここの「診断ファイルを開く」で見られます。")
