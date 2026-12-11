@@ -39,13 +39,39 @@ def os_name():
     return "不明"
 
 
+JUNK = ("to be filled", "default string", "system product name", "system version", "system manufacturer",
+        "not applicable", "o.e.m", "none", "not specified", "type1productconfigid", "x.x", "123456789")
+
+
+def _good(text):
+    return bool(text) and not any(j in text.lower() for j in JUNK)
+
+
+def _short_vendor(v):
+    up = v.upper()
+    for key, short in (("ASUSTEK", "ASUS"), ("MICRO-STAR", "MSI"), ("GIGA-BYTE", "GIGABYTE"),
+                       ("ASROCK", "ASRock"), ("HEWLETT", "HP"), ("LENOVO", "Lenovo"), ("DELL", "Dell")):
+        if key in up:
+            return short
+    return v
+
+
 def machine_name():
+    """パソコンの名前。メーカー製はその型番、自作 PC はマザーボードの名前。"""
     vendor = _read("/sys/class/dmi/id/sys_vendor")
     product = _read("/sys/class/dmi/id/product_name")
     version = _read("/sys/class/dmi/id/product_version")
-    junk = ("to be filled", "default string", "system product name", "not applicable", "o.e.m", "none")
-    parts = [p for p in (vendor, product, version) if p and not any(j in p.lower() for j in junk)]
-    return " ".join(dict.fromkeys(parts)) or "不明"
+    if _good(product):
+        parts = [_short_vendor(vendor) if _good(vendor) else ""]
+        parts.append(product)
+        if _good(version) and version not in product and vendor.upper().startswith("LENOVO"):
+            parts.append(version)   # Lenovo は型番が version 側に入っている
+        return " ".join(p for p in parts if p)
+    bv = _read("/sys/class/dmi/id/board_vendor")
+    bn = _read("/sys/class/dmi/id/board_name")
+    if _good(bn):
+        return f"自作 PC（マザーボード：{_short_vendor(bv) + ' ' if _good(bv) else ''}{bn}）"
+    return "不明"
 
 
 def is_live_session():

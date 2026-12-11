@@ -98,7 +98,7 @@ Wi-Fi が使えているパソコンでも、「つながらない状態」か�
 ## インストール
 [Releases](https://github.com/kenjiiida-commits/TsunagiMado/releases) から `tsunagimado_x.y.z_all.deb` をダウンロードして、
 ```
-sudo apt install ./tsunagimado_0.8.0_all.deb
+sudo apt install ./tsunagimado_0.8.1_all.deb
 ```
 アプリ一覧の「つなぎ窓」から起動します。
 
